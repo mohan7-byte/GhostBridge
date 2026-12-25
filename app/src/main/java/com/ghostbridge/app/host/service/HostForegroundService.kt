@@ -36,24 +36,40 @@ import com.ghostbridge.app.data.model.ContactsResultPayload
 import com.ghostbridge.app.data.model.DialPayload
 import com.ghostbridge.app.data.model.HostTelemetry
 import com.ghostbridge.app.data.model.LaunchAppPayload
+import com.ghostbridge.app.data.model.LbControlPayload
+import com.ghostbridge.app.data.model.LbPlayPlaylistPayload
+import com.ghostbridge.app.data.model.LbPlaySongPayload
+import com.ghostbridge.app.data.model.LbPlaylistSongsQueryPayload
+import com.ghostbridge.app.data.model.LbSongsQueryPayload
 import com.ghostbridge.app.data.model.MediaAction
 import com.ghostbridge.app.data.model.MediaControlPayload
 import com.ghostbridge.app.data.model.MediaSeekPayload
 import com.ghostbridge.app.data.model.MessageType
 import com.ghostbridge.app.data.model.NotificationActionPayload
 import com.ghostbridge.app.data.model.NotificationDismissPayload
+import com.ghostbridge.app.data.model.PeekCapturePayload
+import com.ghostbridge.app.data.model.PeekFramePayload
+import com.ghostbridge.app.data.model.PeekKeycodePayload
+import com.ghostbridge.app.data.model.PeekSwipePayload
+import com.ghostbridge.app.data.model.PeekTapPayload
+import com.ghostbridge.app.data.model.PeekTextPayload
+import com.ghostbridge.app.data.model.PeekUiElementsPayload
 import com.ghostbridge.app.data.model.PingPayload
 import com.ghostbridge.app.data.model.RestartShizukuPayload
 import com.ghostbridge.app.data.model.RingerPayload
 import com.ghostbridge.app.data.model.SmsInboxResultPayload
 import com.ghostbridge.app.data.model.SmsQueryPayload
 import com.ghostbridge.app.data.model.StartMirrorPayload
+import com.ghostbridge.app.data.model.UiElementItem
 import com.ghostbridge.app.data.model.VolumePayload
 import com.ghostbridge.app.host.alerts.HostAlertBus
 import com.ghostbridge.app.host.alerts.SmsInboxReader
 import com.ghostbridge.app.host.controls.HostDeviceControls
 import com.ghostbridge.app.host.media.GhostBridgeNotificationListener
+import com.ghostbridge.app.host.media.LiteBeatBridge
+import com.ghostbridge.app.host.media.LiteBeatEvent
 import com.ghostbridge.app.host.media.MediaSessionRepository
+import org.json.JSONArray
 import com.ghostbridge.app.host.mirror.HostMirrorManager
 import com.ghostbridge.app.host.shizuku.LocalAdbShizukuStarter
 import com.ghostbridge.app.host.telecom.GhostBridgeInCallService
@@ -84,6 +100,7 @@ class HostForegroundService : Service() {
     private lateinit var mirrorManager: HostMirrorManager
     private lateinit var smsInbox: SmsInboxReader
     private lateinit var localAdbStarter: LocalAdbShizukuStarter
+    private lateinit var liteBeatBridge: LiteBeatBridge
 
     private var telemetryLoopJob: Job? = null
     private var receiversRegistered = false
@@ -133,6 +150,8 @@ class HostForegroundService : Service() {
         mirrorManager = HostMirrorManager(applicationContext, scope, app.shizukuManager)
         smsInbox = SmsInboxReader(applicationContext)
         localAdbStarter = LocalAdbShizukuStarter(applicationContext)
+        liteBeatBridge = LiteBeatBridge(applicationContext)
+        liteBeatBridge.register()
 
         createNotificationChannel()
         startForegroundCompat(buildNotification("Starting GhostBridge Host..."))
@@ -251,6 +270,27 @@ class HostForegroundService : Service() {
         }
 
         scope.launch {
+            liteBeatBridge.events.collect { ev ->
+                if (!btServer.isClientConnected) return@collect
+                when (ev) {
+                    is LiteBeatEvent.Songs -> btServer.send(
+                        BridgeJson.envelope(MessageType.LB_SONGS_RESULT, ev.payload, id = ev.reqId)
+                    )
+                    is LiteBeatEvent.Playlists -> btServer.send(
+                        BridgeJson.envelope(MessageType.LB_PLAYLISTS_RESULT, ev.payload, id = ev.reqId)
+                    )
+                    is LiteBeatEvent.PlaylistSongs -> btServer.send(
+                        BridgeJson.envelope(MessageType.LB_PLAYLIST_SONGS_RESULT, ev.payload, id = ev.reqId)
+                    )
+                    is LiteBeatEvent.Status -> btServer.send(
+                        BridgeJson.envelope(MessageType.LB_STATUS, ev.payload, id = ev.reqId)
+                    )
+                    is LiteBeatEvent.Error -> sendResult(ev.reqId, "LITEBEAT", false, ev.message)
+                }
+            }
+        }
+
+        scope.launch {
             btServer.incoming.collect { envelope ->
                 handleIncoming(envelope)
             }
@@ -279,6 +319,7 @@ class HostForegroundService : Service() {
         _isRunning.value = false
         telemetryLoopJob?.cancel()
         unregisterSystemReceivers()
+        liteBeatBridge.unregister()
         telecom.stopListening()
         controls.unregisterListeners()
         btServer.stop()
@@ -537,6 +578,132 @@ class HostForegroundService : Service() {
             MessageType.FIND_DEVICE_STOP -> {
                 controls.stopFindAlarm()
                 pushTelemetry()
+            }
+
+            MessageType.LOCK_PHONE -> {
+                val (ok, msg) = app.shizukuManager.lockPhone()
+                if (!ok) sendResult(envelope.id, MessageType.LOCK_PHONE, false, msg)
+                pushTelemetry()
+            }
+
+            // --- Bluetooth Peek Mode + Text/UI Dump Control (Zero Hotspot) ---
+            MessageType.PEEK_CAPTURE -> {
+                val req = runCatching { BridgeJson.decodePayload<PeekCapturePayload>(envelope) }.getOrNull()
+                    ?: PeekCapturePayload()
+                scope.launch(Dispatchers.IO) {
+                    val raw = app.shizukuManager.captureScreenPeek(req.maxWidth, req.quality)
+                    if (raw.contains("|")) {
+                        val parts = raw.split("|", limit = 3)
+                        if (parts.size == 3 && parts[2].isNotEmpty()) {
+                            btServer.send(
+                                BridgeJson.envelope(
+                                    MessageType.PEEK_FRAME,
+                                    PeekFramePayload(
+                                        base64Jpeg = parts[2],
+                                        screenWidth = parts[0].toIntOrNull() ?: 1080,
+                                        screenHeight = parts[1].toIntOrNull() ?: 2340,
+                                        timestampMs = System.currentTimeMillis()
+                                    ),
+                                    id = envelope.id
+                                )
+                            )
+                        } else {
+                            sendResult(envelope.id, MessageType.PEEK_CAPTURE, false, "Peek frame empty")
+                        }
+                    } else {
+                        sendResult(envelope.id, MessageType.PEEK_CAPTURE, false, "Start Shizuku on Host for BT Peek")
+                    }
+                }
+            }
+
+            MessageType.PEEK_DUMP_UI -> {
+                scope.launch(Dispatchers.IO) {
+                    val rawJson = app.shizukuManager.dumpUiElements()
+                    val items = runCatching {
+                        val arr = JSONArray(rawJson)
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.getJSONObject(i)
+                                add(
+                                    UiElementItem(
+                                        label = obj.optString("label"),
+                                        x = obj.optInt("x"),
+                                        y = obj.optInt("y"),
+                                        clickable = obj.optBoolean("clickable")
+                                    )
+                                )
+                            }
+                        }
+                    }.getOrDefault(emptyList())
+                    btServer.send(
+                        BridgeJson.envelope(
+                            MessageType.PEEK_UI_ELEMENTS,
+                            PeekUiElementsPayload(elements = items, timestampMs = System.currentTimeMillis()),
+                            id = envelope.id
+                        )
+                    )
+                }
+            }
+
+            MessageType.PEEK_TAP -> {
+                val req = runCatching { BridgeJson.decodePayload<PeekTapPayload>(envelope) }.getOrNull()
+                if (req != null) {
+                    scope.launch(Dispatchers.IO) { app.shizukuManager.injectTap(req.x, req.y) }
+                }
+            }
+
+            MessageType.PEEK_SWIPE -> {
+                val req = runCatching { BridgeJson.decodePayload<PeekSwipePayload>(envelope) }.getOrNull()
+                if (req != null) {
+                    scope.launch(Dispatchers.IO) {
+                        app.shizukuManager.injectSwipe(req.x1, req.y1, req.x2, req.y2, req.durationMs)
+                    }
+                }
+            }
+
+            MessageType.PEEK_TEXT -> {
+                val req = runCatching { BridgeJson.decodePayload<PeekTextPayload>(envelope) }.getOrNull()
+                if (req != null) {
+                    scope.launch(Dispatchers.IO) { app.shizukuManager.injectText(req.text) }
+                }
+            }
+
+            MessageType.PEEK_KEYCODE -> {
+                val req = runCatching { BridgeJson.decodePayload<PeekKeycodePayload>(envelope) }.getOrNull()
+                if (req != null) {
+                    scope.launch(Dispatchers.IO) { app.shizukuManager.injectKeycode(req.keycode) }
+                }
+            }
+
+            // --- LiteBeat Direct Library & Screen-Off Playback Bridge ---
+            MessageType.LB_GET_SONGS -> {
+                val req = runCatching { BridgeJson.decodePayload<LbSongsQueryPayload>(envelope) }.getOrNull()
+                    ?: LbSongsQueryPayload()
+                liteBeatBridge.listSongs(envelope.id, req.query, req.offset, req.limit)
+            }
+
+            MessageType.LB_GET_PLAYLISTS -> {
+                liteBeatBridge.listPlaylists(envelope.id)
+            }
+
+            MessageType.LB_GET_PLAYLIST_SONGS -> {
+                val req = runCatching { BridgeJson.decodePayload<LbPlaylistSongsQueryPayload>(envelope) }.getOrNull()
+                if (req != null) liteBeatBridge.listPlaylistSongs(envelope.id, req.playlistId)
+            }
+
+            MessageType.LB_PLAY_SONG -> {
+                val req = runCatching { BridgeJson.decodePayload<LbPlaySongPayload>(envelope) }.getOrNull()
+                if (req != null) liteBeatBridge.playSong(envelope.id, req)
+            }
+
+            MessageType.LB_PLAY_PLAYLIST -> {
+                val req = runCatching { BridgeJson.decodePayload<LbPlayPlaylistPayload>(envelope) }.getOrNull()
+                if (req != null) liteBeatBridge.playPlaylist(envelope.id, req)
+            }
+
+            MessageType.LB_CONTROL -> {
+                val req = runCatching { BridgeJson.decodePayload<LbControlPayload>(envelope) }.getOrNull()
+                if (req != null) liteBeatBridge.control(envelope.id, req.control, req.positionMs)
             }
 
             // --- Calling ---

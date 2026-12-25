@@ -75,6 +75,7 @@ object MessageType {
     const val SET_WIFI = "SET_WIFI"
     const val SET_TORCH = "SET_TORCH"
     const val SET_RINGER_MODE = "SET_RINGER_MODE"
+    const val LOCK_PHONE = "LOCK_PHONE"
     const val RESTART_SHIZUKU = "RESTART_SHIZUKU"
     const val CLIPBOARD_PUSH = "CLIPBOARD_PUSH"
     const val CLIPBOARD_PULL = "CLIPBOARD_PULL"
@@ -101,6 +102,28 @@ object MessageType {
     const val START_MIRROR = "START_MIRROR"
     const val STOP_MIRROR = "STOP_MIRROR"
     const val MIRROR_STATUS = "MIRROR_STATUS"
+
+    // Bluetooth Peek Mode + Text/UI Dump Control (Zero Hotspot)
+    const val PEEK_CAPTURE = "PEEK_CAPTURE"
+    const val PEEK_FRAME = "PEEK_FRAME"
+    const val PEEK_TAP = "PEEK_TAP"
+    const val PEEK_SWIPE = "PEEK_SWIPE"
+    const val PEEK_TEXT = "PEEK_TEXT"
+    const val PEEK_KEYCODE = "PEEK_KEYCODE"
+    const val PEEK_DUMP_UI = "PEEK_DUMP_UI"
+    const val PEEK_UI_ELEMENTS = "PEEK_UI_ELEMENTS"
+
+    // LiteBeat Direct Library & Screen-Off Playback Bridge
+    const val LB_GET_SONGS = "LB_GET_SONGS"
+    const val LB_SONGS_RESULT = "LB_SONGS_RESULT"
+    const val LB_GET_PLAYLISTS = "LB_GET_PLAYLISTS"
+    const val LB_PLAYLISTS_RESULT = "LB_PLAYLISTS_RESULT"
+    const val LB_GET_PLAYLIST_SONGS = "LB_GET_PLAYLIST_SONGS"
+    const val LB_PLAYLIST_SONGS_RESULT = "LB_PLAYLIST_SONGS_RESULT"
+    const val LB_PLAY_SONG = "LB_PLAY_SONG"
+    const val LB_PLAY_PLAYLIST = "LB_PLAY_PLAYLIST"
+    const val LB_CONTROL = "LB_CONTROL"
+    const val LB_STATUS = "LB_STATUS"
 }
 
 @Serializable
@@ -413,4 +436,138 @@ data class MirrorStatusPayload(
     val screenWidth: Int = 0,
     val screenHeight: Int = 0,
     val scrcpyLogHint: String = ""
+)
+
+// --- Bluetooth Peek Mode (Zero Hotspot) ---
+
+@Serializable
+data class PeekCapturePayload(
+    val maxWidth: Int = 360,
+    val quality: Int = 45
+)
+
+@Serializable
+data class PeekFramePayload(
+    val base64Jpeg: String,
+    val screenWidth: Int,
+    val screenHeight: Int,
+    val timestampMs: Long = 0L
+)
+
+@Serializable
+data class PeekTapPayload(
+    val x: Int,
+    val y: Int
+)
+
+@Serializable
+data class PeekSwipePayload(
+    val x1: Int,
+    val y1: Int,
+    val x2: Int,
+    val y2: Int,
+    val durationMs: Int = 260
+)
+
+@Serializable
+data class PeekTextPayload(
+    val text: String
+)
+
+@Serializable
+data class PeekKeycodePayload(
+    val keycode: Int
+)
+
+@Serializable
+data class UiElementItem(
+    val label: String,
+    val x: Int,
+    val y: Int,
+    val clickable: Boolean = false
+)
+
+@Serializable
+data class PeekUiElementsPayload(
+    val elements: List<UiElementItem> = emptyList(),
+    val timestampMs: Long = 0L
+)
+
+// --- LiteBeat Direct Library Bridge ---
+
+@Serializable
+data class LbSongItem(
+    val id: Long,
+    val title: String,
+    val artist: String = "",
+    val album: String = "",
+    val durationMs: Long = 0L
+)
+
+@Serializable
+data class LbPlaylistItem(
+    val id: Long,
+    val name: String,
+    val songCount: Int = 0
+)
+
+@Serializable
+data class LbSongsQueryPayload(
+    val query: String = "",
+    val offset: Int = 0,
+    val limit: Int = 60
+)
+
+@Serializable
+data class LbSongsResultPayload(
+    val query: String = "",
+    val total: Int = 0,
+    val songs: List<LbSongItem> = emptyList()
+)
+
+@Serializable
+data class LbPlaylistsResultPayload(
+    val playlists: List<LbPlaylistItem> = emptyList()
+)
+
+@Serializable
+data class LbPlaylistSongsQueryPayload(
+    val playlistId: Long
+)
+
+@Serializable
+data class LbPlaylistSongsResultPayload(
+    val playlistId: Long,
+    val songs: List<LbSongItem> = emptyList()
+)
+
+@Serializable
+data class LbPlaySongPayload(
+    val songId: Long,
+    val playlistId: Long = 0L,
+    val shuffle: Boolean? = null
+)
+
+@Serializable
+data class LbPlayPlaylistPayload(
+    val playlistId: Long,
+    val shuffle: Boolean = false
+)
+
+@Serializable
+data class LbControlPayload(
+    val control: String,
+    val positionMs: Long = 0L
+)
+
+@Serializable
+data class LbStatusPayload(
+    val hasSong: Boolean = false,
+    val songId: Long = -1L,
+    val title: String = "",
+    val artist: String = "",
+    val isPlaying: Boolean = false,
+    val shuffle: Boolean = false,
+    val repeatMode: String = "OFF",
+    val isFavorite: Boolean = false
 )

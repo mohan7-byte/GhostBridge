@@ -37,6 +37,7 @@ data class UserSettings(
 ) {
     companion object {
         val defaultQuickApps = listOf(
+            QuickAppEntry("LiteBeat", "com.mohan.litebeat"),
             QuickAppEntry("Spotify", "com.spotify.music"),
             QuickAppEntry("YT Music", "com.google.android.apps.youtube.music"),
             QuickAppEntry("MIUI Music", "com.miui.player"),

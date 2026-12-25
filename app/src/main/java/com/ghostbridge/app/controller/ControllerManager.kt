@@ -25,6 +25,17 @@ import com.ghostbridge.app.data.model.ContactsResultPayload
 import com.ghostbridge.app.data.model.DialPayload
 import com.ghostbridge.app.data.model.HostTelemetry
 import com.ghostbridge.app.data.model.LaunchAppPayload
+import com.ghostbridge.app.data.model.LbControlPayload
+import com.ghostbridge.app.data.model.LbPlayPlaylistPayload
+import com.ghostbridge.app.data.model.LbPlaySongPayload
+import com.ghostbridge.app.data.model.LbPlaylistItem
+import com.ghostbridge.app.data.model.LbPlaylistSongsQueryPayload
+import com.ghostbridge.app.data.model.LbPlaylistSongsResultPayload
+import com.ghostbridge.app.data.model.LbPlaylistsResultPayload
+import com.ghostbridge.app.data.model.LbSongItem
+import com.ghostbridge.app.data.model.LbSongsQueryPayload
+import com.ghostbridge.app.data.model.LbSongsResultPayload
+import com.ghostbridge.app.data.model.LbStatusPayload
 import com.ghostbridge.app.data.model.MediaAction
 import com.ghostbridge.app.data.model.MediaArtPayload
 import com.ghostbridge.app.data.model.MediaControlPayload
@@ -35,6 +46,13 @@ import com.ghostbridge.app.data.model.MirrorPhase
 import com.ghostbridge.app.data.model.MirrorStatusPayload
 import com.ghostbridge.app.data.model.NotificationActionPayload
 import com.ghostbridge.app.data.model.NotificationDismissPayload
+import com.ghostbridge.app.data.model.PeekCapturePayload
+import com.ghostbridge.app.data.model.PeekFramePayload
+import com.ghostbridge.app.data.model.PeekKeycodePayload
+import com.ghostbridge.app.data.model.PeekSwipePayload
+import com.ghostbridge.app.data.model.PeekTapPayload
+import com.ghostbridge.app.data.model.PeekTextPayload
+import com.ghostbridge.app.data.model.PeekUiElementsPayload
 import com.ghostbridge.app.data.model.RestartShizukuPayload
 import com.ghostbridge.app.data.model.RingerMode
 import com.ghostbridge.app.data.model.RingerPayload
@@ -96,6 +114,29 @@ class ControllerManager(
     // Milestone 3: Mirroring
     private val _mirrorStatus = MutableStateFlow(MirrorStatusPayload())
     val mirrorStatus: StateFlow<MirrorStatusPayload> = _mirrorStatus.asStateFlow()
+
+    // Bluetooth Peek Mode + Text/UI Control
+    private val _peekFrame = MutableStateFlow<PeekFramePayload?>(null)
+    val peekFrame: StateFlow<PeekFramePayload?> = _peekFrame.asStateFlow()
+
+    private val _peekUiElements = MutableStateFlow<PeekUiElementsPayload?>(null)
+    val peekUiElements: StateFlow<PeekUiElementsPayload?> = _peekUiElements.asStateFlow()
+
+    // LiteBeat Direct Library Bridge
+    private val _lbSongs = MutableStateFlow<List<LbSongItem>>(emptyList())
+    val lbSongs: StateFlow<List<LbSongItem>> = _lbSongs.asStateFlow()
+
+    private val _lbSongsTotal = MutableStateFlow(0)
+    val lbSongsTotal: StateFlow<Int> = _lbSongsTotal.asStateFlow()
+
+    private val _lbPlaylists = MutableStateFlow<List<LbPlaylistItem>>(emptyList())
+    val lbPlaylists: StateFlow<List<LbPlaylistItem>> = _lbPlaylists.asStateFlow()
+
+    private val _lbPlaylistSongs = MutableStateFlow<List<LbSongItem>>(emptyList())
+    val lbPlaylistSongs: StateFlow<List<LbSongItem>> = _lbPlaylistSongs.asStateFlow()
+
+    private val _lbStatus = MutableStateFlow(LbStatusPayload())
+    val lbStatus: StateFlow<LbStatusPayload> = _lbStatus.asStateFlow()
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
@@ -271,6 +312,64 @@ class ControllerManager(
         _telemetry.value = _telemetry.value.copy(findAlarmActive = false)
         sendEmpty(MessageType.FIND_DEVICE_STOP, "Stop alarm")
     }
+
+    fun lockPhone() = sendEmpty(MessageType.LOCK_PHONE, "Lock Phone")
+
+    // --- Bluetooth Peek Mode (Zero Hotspot) ---
+    fun capturePeek(maxWidth: Int = 360, quality: Int = 45) = sendEnvelope(
+        BridgeJson.envelope(MessageType.PEEK_CAPTURE, PeekCapturePayload(maxWidth, quality)),
+        "BT Peek capture"
+    )
+
+    fun dumpPeekUi() = sendEmpty(MessageType.PEEK_DUMP_UI, "Screen text dump")
+
+    fun sendPeekTap(x: Int, y: Int) = sendEnvelope(
+        BridgeJson.envelope(MessageType.PEEK_TAP, PeekTapPayload(x, y)),
+        "Tap"
+    )
+
+    fun sendPeekSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int = 260) = sendEnvelope(
+        BridgeJson.envelope(MessageType.PEEK_SWIPE, PeekSwipePayload(x1, y1, x2, y2, durationMs)),
+        "Swipe"
+    )
+
+    fun sendPeekText(text: String) = sendEnvelope(
+        BridgeJson.envelope(MessageType.PEEK_TEXT, PeekTextPayload(text)),
+        "Type text"
+    )
+
+    fun sendPeekKeycode(keycode: Int) = sendEnvelope(
+        BridgeJson.envelope(MessageType.PEEK_KEYCODE, PeekKeycodePayload(keycode)),
+        "Key event"
+    )
+
+    // --- LiteBeat Direct Library Bridge ---
+    fun lbLoadSongs(query: String = "", offset: Int = 0, limit: Int = 60) = sendEnvelope(
+        BridgeJson.envelope(MessageType.LB_GET_SONGS, LbSongsQueryPayload(query, offset, limit)),
+        "LiteBeat songs"
+    )
+
+    fun lbLoadPlaylists() = sendEmpty(MessageType.LB_GET_PLAYLISTS, "LiteBeat playlists")
+
+    fun lbLoadPlaylistSongs(playlistId: Long) = sendEnvelope(
+        BridgeJson.envelope(MessageType.LB_GET_PLAYLIST_SONGS, LbPlaylistSongsQueryPayload(playlistId)),
+        "LiteBeat playlist songs"
+    )
+
+    fun lbPlaySong(songId: Long, playlistId: Long = 0L, shuffle: Boolean? = null) = sendEnvelope(
+        BridgeJson.envelope(MessageType.LB_PLAY_SONG, LbPlaySongPayload(songId, playlistId, shuffle)),
+        "LiteBeat play song"
+    )
+
+    fun lbPlayPlaylist(playlistId: Long, shuffle: Boolean = false) = sendEnvelope(
+        BridgeJson.envelope(MessageType.LB_PLAY_PLAYLIST, LbPlayPlaylistPayload(playlistId, shuffle)),
+        "LiteBeat play playlist"
+    )
+
+    fun lbControl(control: String, positionMs: Long = 0L) = sendEnvelope(
+        BridgeJson.envelope(MessageType.LB_CONTROL, LbControlPayload(control, positionMs)),
+        "LiteBeat control"
+    )
 
     // --- Milestone 2: Calling ---
     fun searchContacts(query: String) = sendEnvelope(
@@ -476,6 +575,37 @@ class ControllerManager(
                 if (ms.phase == MirrorPhase.ERROR && ms.message.isNotBlank()) {
                     _toastEvents.emit("Mirror error: ${ms.message}")
                 }
+            }
+
+            MessageType.PEEK_FRAME -> {
+                val frame = runCatching { BridgeJson.decodePayload<PeekFramePayload>(envelope) }.getOrNull() ?: return
+                _peekFrame.value = frame
+            }
+
+            MessageType.PEEK_UI_ELEMENTS -> {
+                val ui = runCatching { BridgeJson.decodePayload<PeekUiElementsPayload>(envelope) }.getOrNull() ?: return
+                _peekUiElements.value = ui
+            }
+
+            MessageType.LB_SONGS_RESULT -> {
+                val res = runCatching { BridgeJson.decodePayload<LbSongsResultPayload>(envelope) }.getOrNull() ?: return
+                _lbSongs.value = res.songs
+                _lbSongsTotal.value = res.total
+            }
+
+            MessageType.LB_PLAYLISTS_RESULT -> {
+                val res = runCatching { BridgeJson.decodePayload<LbPlaylistsResultPayload>(envelope) }.getOrNull() ?: return
+                _lbPlaylists.value = res.playlists
+            }
+
+            MessageType.LB_PLAYLIST_SONGS_RESULT -> {
+                val res = runCatching { BridgeJson.decodePayload<LbPlaylistSongsResultPayload>(envelope) }.getOrNull() ?: return
+                _lbPlaylistSongs.value = res.songs
+            }
+
+            MessageType.LB_STATUS -> {
+                val st = runCatching { BridgeJson.decodePayload<LbStatusPayload>(envelope) }.getOrNull() ?: return
+                _lbStatus.value = st
             }
         }
     }

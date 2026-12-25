@@ -17,5 +17,12 @@ interface IGhostBridgeUserService {
     int getActiveBridgeClients() = 14;
     String getScrcpyLogs() = 15;
     boolean setSpeakerphoneForce(boolean enabled) = 16;
+    String captureScreenPeek(int maxWidth, int quality) = 17;
+    String dumpUiElements() = 18;
+    boolean injectInputTap(int x, int y) = 19;
+    boolean injectInputSwipe(int x1, int y1, int x2, int y2, int durationMs) = 20;
+    boolean injectInputText(String text) = 21;
+    boolean injectKeycode(int keycode) = 22;
+    boolean lockPhone() = 23;
     void destroy() = 16777114;
 }

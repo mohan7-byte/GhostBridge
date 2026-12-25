@@ -100,10 +100,18 @@ fun ControllerScaffold(
     val alerts by controller.alerts.collectAsState()
     val smsInbox by controller.smsInbox.collectAsState()
     val mirrorStatus by controller.mirrorStatus.collectAsState()
+    val peekFrame by controller.peekFrame.collectAsState()
+    val peekUiElements by controller.peekUiElements.collectAsState()
+    val lbSongs by controller.lbSongs.collectAsState()
+    val lbSongsTotal by controller.lbSongsTotal.collectAsState()
+    val lbPlaylists by controller.lbPlaylists.collectAsState()
+    val lbPlaylistSongs by controller.lbPlaylistSongs.collectAsState()
+    val lbStatus by controller.lbStatus.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var activeTab by rememberSaveable { mutableStateOf(ControllerTab.HOME) }
     var showMirrorOverlay by remember { mutableStateOf(false) }
+    var showPeekOverlay by remember { mutableStateOf(false) }
     var showDevicePicker by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var pairedDevices by remember { mutableStateOf<List<BluetoothDeviceInfo>>(emptyList()) }
@@ -167,6 +175,23 @@ fun ControllerScaffold(
                 showMirrorOverlay = false
                 controller.stopMirror()
             }
+        )
+        return
+    }
+
+    if (showPeekOverlay) {
+        BluetoothPeekScreen(
+            peekFrame = peekFrame,
+            peekUiElements = peekUiElements,
+            onCapture = { w, q -> controller.capturePeek(w, q) },
+            onDumpUi = { controller.dumpPeekUi() },
+            onTap = { x, y -> controller.sendPeekTap(x, y) },
+            onSwipe = { x1, y1, x2, y2, dur -> controller.sendPeekSwipe(x1, y1, x2, y2, dur) },
+            onSendText = { controller.sendPeekText(it) },
+            onKeycode = { controller.sendPeekKeycode(it) },
+            onLockPhone = { controller.lockPhone() },
+            onForceScreenOff = { controller.forceScreenOff() },
+            onExit = { showPeekOverlay = false }
         )
         return
     }
@@ -297,8 +322,16 @@ fun ControllerScaffold(
                             openDevicePicker()
                         }
                     },
+                    onOpenPeekClick = {
+                        if (connState.status == ConnectionStatus.CONNECTED) {
+                            showPeekOverlay = true
+                        } else {
+                            openDevicePicker()
+                        }
+                    },
                     onForceScreenOff = { controller.forceScreenOff() },
                     onWakeDisplay = { controller.wakeDisplay() },
+                    onLockPhone = { controller.lockPhone() },
                     onTestScreenOff3s = { controller.testScreenOff3s() },
                     onToggleGhostGuard = { controller.setGhostGuard(it) },
                     onToggleMobileData = { controller.setMobileData(it) },
@@ -314,9 +347,15 @@ fun ControllerScaffold(
                 )
 
                 ControllerTab.MUSIC -> MusicTab(
+                    isConnected = connState.status == ConnectionStatus.CONNECTED,
                     mediaState = mediaState,
                     quickApps = settings.quickApps,
                     autoPlayOnLaunch = settings.autoPlayOnLaunch,
+                    lbSongs = lbSongs,
+                    lbSongsTotal = lbSongsTotal,
+                    lbPlaylists = lbPlaylists,
+                    lbPlaylistSongs = lbPlaylistSongs,
+                    lbStatus = lbStatus,
                     onToggleAutoPlay = { enabled ->
                         scope.launch { app.preferences.setAutoPlayOnLaunch(enabled) }
                     },
@@ -330,7 +369,13 @@ fun ControllerScaffold(
                     },
                     onRemoveQuickApp = { pkg ->
                         scope.launch { app.preferences.removeQuickApp(pkg, settings.quickApps) }
-                    }
+                    },
+                    onLbLoadSongs = { controller.lbLoadSongs(it) },
+                    onLbLoadPlaylists = { controller.lbLoadPlaylists() },
+                    onLbLoadPlaylistSongs = { controller.lbLoadPlaylistSongs(it) },
+                    onLbPlaySong = { id, plId, shuf -> controller.lbPlaySong(id, plId, shuf) },
+                    onLbPlayPlaylist = { plId, shuf -> controller.lbPlayPlaylist(plId, shuf) },
+                    onLbControl = { controller.lbControl(it) }
                 )
 
                 ControllerTab.CALLS -> CallsTab(

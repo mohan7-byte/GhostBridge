@@ -1,14 +1,23 @@
 package com.ghostbridge.app.host.shizuku
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.IBinder
 import android.os.Process
 import android.os.ResultReceiver
+import android.util.Base64
+import android.util.Xml
 import androidx.annotation.Keep
 import com.ghostbridge.app.IGhostBridgeUserService
+import org.json.JSONArray
+import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStream
@@ -453,6 +462,155 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
     override fun getActiveBridgeClients(): Int = activeClients.get()
 
     override fun getLastError(): String = lastError
+
+    override fun captureScreenPeek(maxWidth: Int, quality: Int): String {
+        return try {
+            val safeWidth = maxWidth.coerceIn(240, 720)
+            val safeQuality = quality.coerceIn(20, 80)
+
+            val proc = ProcessBuilder("screencap", "-p").start()
+            val baosPng = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            proc.inputStream.use { inp ->
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    baosPng.write(buf, 0, n)
+                }
+            }
+            proc.waitFor(5, TimeUnit.SECONDS)
+            val pngBytes = baosPng.toByteArray()
+            if (pngBytes.isEmpty()) {
+                lastError = "screencap returned empty output"
+                return ""
+            }
+
+            val full = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
+                ?: run {
+                    lastError = "Failed to decode screencap PNG"
+                    return ""
+                }
+            val origW = full.width
+            val origH = full.height
+            val scale = (safeWidth.toFloat() / origW.toFloat()).coerceAtMost(1f)
+            val targetW = (origW * scale).toInt().coerceAtLeast(1)
+            val targetH = (origH * scale).toInt().coerceAtLeast(1)
+            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(full, targetW, targetH, true) else full
+
+            val outJpeg = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, safeQuality, outJpeg)
+            if (scaled !== full) scaled.recycle()
+            full.recycle()
+
+            val b64 = Base64.encodeToString(outJpeg.toByteArray(), Base64.NO_WRAP)
+            lastError = ""
+            "$origW|$origH|$b64"
+        } catch (e: Throwable) {
+            lastError = "${e.javaClass.simpleName}: ${e.message}"
+            ""
+        }
+    }
+
+    override fun dumpUiElements(): String {
+        return try {
+            val xmlPath = "/data/local/tmp/gb_ui.xml"
+            execShell("uiautomator dump $xmlPath")
+            val xmlFile = File(xmlPath)
+            if (!xmlFile.exists() || xmlFile.length() == 0L) {
+                lastError = "uiautomator dump produced no XML"
+                return "[]"
+            }
+
+            val arr = JSONArray()
+            val boundsRegex = Regex("\\[(\\d+),(\\d+)]\\[(\\d+),(\\d+)]")
+            val parser = Xml.newPullParser()
+            FileInputStream(xmlFile).use { fis ->
+                parser.setInput(fis, "UTF-8")
+                var event = parser.eventType
+                while (event != XmlPullParser.END_DOCUMENT && arr.length() < 65) {
+                    if (event == XmlPullParser.START_TAG && parser.name == "node") {
+                        val text = parser.getAttributeValue(null, "text").orEmpty().trim()
+                        val desc = parser.getAttributeValue(null, "content-desc").orEmpty().trim()
+                        val clickable = parser.getAttributeValue(null, "clickable") == "true"
+                        val label = when {
+                            text.isNotEmpty() -> text
+                            desc.isNotEmpty() -> desc
+                            else -> ""
+                        }
+                        if (label.isNotEmpty() && (clickable || label.length in 2..60)) {
+                            val bounds = parser.getAttributeValue(null, "bounds").orEmpty()
+                            val m = boundsRegex.find(bounds)
+                            if (m != null) {
+                                val x1 = m.groupValues[1].toIntOrNull() ?: 0
+                                val y1 = m.groupValues[2].toIntOrNull() ?: 0
+                                val x2 = m.groupValues[3].toIntOrNull() ?: 0
+                                val y2 = m.groupValues[4].toIntOrNull() ?: 0
+                                if (x2 > x1 && y2 > y1) {
+                                    arr.put(
+                                        JSONObject()
+                                            .put("label", label.take(64))
+                                            .put("x", (x1 + x2) / 2)
+                                            .put("y", (y1 + y2) / 2)
+                                            .put("clickable", clickable)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    event = parser.next()
+                }
+            }
+            lastError = ""
+            arr.toString()
+        } catch (e: Throwable) {
+            lastError = "${e.javaClass.simpleName}: ${e.message}"
+            "[]"
+        }
+    }
+
+    override fun injectInputTap(x: Int, y: Int): Boolean {
+        val sx = x.coerceIn(0, 4000)
+        val sy = y.coerceIn(0, 4000)
+        val out = execShell("input tap $sx $sy")
+        return !out.startsWith("ERROR:") && out != "TIMEOUT"
+    }
+
+    override fun injectInputSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean {
+        val dur = durationMs.coerceIn(80, 1500)
+        val out = execShell(
+            "input swipe ${x1.coerceIn(0, 4000)} ${y1.coerceIn(0, 4000)} " +
+                "${x2.coerceIn(0, 4000)} ${y2.coerceIn(0, 4000)} $dur"
+        )
+        return !out.startsWith("ERROR:") && out != "TIMEOUT"
+    }
+
+    override fun injectInputText(text: String): Boolean {
+        // Strict safe shell quoting for `input text` (ASCII printable, spaces -> %s)
+        val sanitized = buildString {
+            for (ch in text.take(200)) {
+                when {
+                    ch == ' ' -> append("%s")
+                    ch.isLetterOrDigit() || ch in "._-/:@+?,!#" -> append(ch)
+                }
+            }
+        }
+        if (sanitized.isEmpty()) return false
+        val out = execShell("input text '$sanitized'")
+        return !out.startsWith("ERROR:") && out != "TIMEOUT"
+    }
+
+    override fun injectKeycode(keycode: Int): Boolean {
+        val safeCode = keycode.coerceIn(1, 300)
+        val out = execShell("input keyevent $safeCode")
+        return !out.startsWith("ERROR:") && out != "TIMEOUT"
+    }
+
+    override fun lockPhone(): Boolean {
+        // KEYCODE_SLEEP (223) always puts device to sleep & locks keyguard without ever waking it!
+        val ok = injectKeycode(223)
+        if (ok) lastStatus = "Phone locked (KEYCODE_SLEEP)"
+        return ok
+    }
 
     override fun destroy() {
         stopTcpBridge()

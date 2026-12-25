@@ -372,4 +372,41 @@ class ShizukuManager {
             false to (it.message ?: "Remote exception")
         }
     }
+
+    suspend fun lockPhone(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val svc = userService ?: return@withContext (false to "Shizuku UserService not bound")
+        runCatching {
+            val ok = svc.lockPhone()
+            ok to if (ok) "Phone locked" else svc.lastError.ifBlank { "Lock failed" }
+        }.getOrElse {
+            false to (it.message ?: "Remote exception")
+        }
+    }
+
+    suspend fun captureScreenPeek(maxWidth: Int, quality: Int): String = withContext(Dispatchers.IO) {
+        val svc = userService ?: return@withContext ""
+        runCatching { svc.captureScreenPeek(maxWidth, quality).orEmpty() }.getOrDefault("")
+    }
+
+    suspend fun dumpUiElements(): String = withContext(Dispatchers.IO) {
+        val svc = userService ?: return@withContext "[]"
+        runCatching { svc.dumpUiElements().orEmpty().ifBlank { "[]" } }.getOrDefault("[]")
+    }
+
+    suspend fun injectTap(x: Int, y: Int): Boolean = withContext(Dispatchers.IO) {
+        runCatching { userService?.injectInputTap(x, y) == true }.getOrDefault(false)
+    }
+
+    suspend fun injectSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching { userService?.injectInputSwipe(x1, y1, x2, y2, durationMs) == true }.getOrDefault(false)
+        }
+
+    suspend fun injectText(text: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching { userService?.injectInputText(text) == true }.getOrDefault(false)
+    }
+
+    suspend fun injectKeycode(keycode: Int): Boolean = withContext(Dispatchers.IO) {
+        runCatching { userService?.injectKeycode(keycode) == true }.getOrDefault(false)
+    }
 }

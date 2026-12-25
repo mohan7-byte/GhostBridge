@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Refresh
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SignalCellular4Bar
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.WbSunny
@@ -88,8 +90,10 @@ fun HomeTab(
     onDisconnectClick: () -> Unit,
     onRefreshClick: () -> Unit,
     onStartMirrorClick: () -> Unit,
+    onOpenPeekClick: () -> Unit,
     onForceScreenOff: () -> Unit,
     onWakeDisplay: () -> Unit,
+    onLockPhone: () -> Unit,
     onTestScreenOff3s: () -> Unit,
     onToggleGhostGuard: (Boolean) -> Unit,
     onToggleMobileData: (Boolean) -> Unit,
@@ -209,61 +213,81 @@ fun HomeTab(
             }
         }
 
-        // Primary Mirroring CTA Card (Layer 2 entry point — wired in Milestone 3)
+        // Primary Mirroring CTA Card (Layer 2 + Bluetooth Peek Mode)
         Card(
-            onClick = onStartMirrorClick,
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = Color(0xFF0E293B)),
             border = BorderStroke(1.dp, GhostColors.Primary.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(GhostColors.Primary.copy(alpha = 0.18f)),
-                    contentAlignment = Alignment.Center
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Cast,
-                        contentDescription = null,
-                        tint = GhostColors.Primary,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Start Screen Mirror",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = GhostColors.TextPrimary
-                    )
-                    Text(
-                        text = when (mirrorStatus.phase) {
-                            MirrorPhase.ENABLING_HOTSPOT -> "Enabling Hotspot..."
-                            MirrorPhase.STARTING_SCRCPY -> "Starting scrcpy-server v3.1..."
-                            MirrorPhase.READY -> "Ready at ${mirrorStatus.hostIp}:${mirrorStatus.port}"
-                            MirrorPhase.ERROR -> "Last error: ${mirrorStatus.message}"
-                            else -> "Fullscreen • $mirrorQualityLabel • Auto Hotspot"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = GhostColors.TextSecondary
-                    )
-                }
-                if (isConnected) {
-                    IconButton(onClick = onRefreshClick) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(GhostColors.Primary.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
-                            Icons.Rounded.Refresh,
-                            contentDescription = "Refresh Telemetry",
-                            tint = GhostColors.Primary
+                            imageVector = Icons.Rounded.Cast,
+                            contentDescription = null,
+                            tint = GhostColors.Primary,
+                            modifier = Modifier.size(26.dp)
                         )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Screen Control",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = GhostColors.TextPrimary
+                        )
+                        Text(
+                            text = when (mirrorStatus.phase) {
+                                MirrorPhase.ENABLING_HOTSPOT -> "Enabling Hotspot..."
+                                MirrorPhase.STARTING_SCRCPY -> "Starting scrcpy-server v3.1..."
+                                MirrorPhase.READY -> "Ready at ${mirrorStatus.hostIp}:${mirrorStatus.port}"
+                                MirrorPhase.ERROR -> "Last error: ${mirrorStatus.message}"
+                                else -> "BT Peek (no Hotspot) or Full Mirror ($mirrorQualityLabel)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GhostColors.TextSecondary
+                        )
+                    }
+                    if (isConnected) {
+                        IconButton(onClick = onRefreshClick) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = "Refresh Telemetry",
+                                tint = GhostColors.Primary
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onStartMirrorClick,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.Cast, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Full Mirror")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenPeekClick,
+                        enabled = isConnected,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.TouchApp, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("BT Peek")
                     }
                 }
             }
@@ -417,6 +441,22 @@ fun HomeTab(
                         onClick = { onToggleTorch(!telemetry.torchOn) },
                         modifier = Modifier.weight(1f)
                     )
+                }
+
+                // Lock Phone button (KEYCODE_SLEEP = 223, never wakes an already sleeping phone!)
+                Button(
+                    onClick = onLockPhone,
+                    enabled = isConnected,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = GhostColors.SurfaceElevated,
+                        contentColor = GhostColors.Warning
+                    )
+                ) {
+                    Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Lock Redmi (Keyguard Sleep)")
                 }
 
                 // Ringer Mode Segmented Chips
