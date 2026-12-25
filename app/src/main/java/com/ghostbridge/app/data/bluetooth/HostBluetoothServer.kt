@@ -72,7 +72,8 @@ class HostBluetoothServer(
                     continue
                 }
 
-                val socket = acceptClient(bt) ?: run {
+                val socket = acceptClient(bt)
+                if (socket == null) {
                     if (isActive) delay(2_500L)
                     continue
                 }
