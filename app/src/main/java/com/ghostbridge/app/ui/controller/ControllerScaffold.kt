@@ -183,6 +183,9 @@ fun ControllerScaffold(
         BluetoothPeekScreen(
             peekFrame = peekFrame,
             peekUiElements = peekUiElements,
+            screenInteractive = telemetry.screenInteractive,
+            keyguardLocked = telemetry.keyguardLocked,
+            displayBlanked = telemetry.displayBlanked,
             preset = settings.peekPreset,
             peekWidth = settings.peekWidth,
             peekQuality = settings.peekQuality,
@@ -200,6 +203,7 @@ fun ControllerScaffold(
             onKeycode = { controller.sendPeekKeycode(it) },
             onLockPhone = { controller.lockPhone() },
             onForceScreenOff = { controller.forceScreenOff() },
+            onStopPeek = { controller.stopPeek() },
             onExit = { showPeekOverlay = false }
         )
         return

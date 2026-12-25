@@ -41,6 +41,10 @@ class ShizukuManager {
     @Volatile
     private var intentionalWakeUntilMs: Long = 0L
 
+    @Volatile
+    var displayBlanked: Boolean = false
+        private set
+
     private val userServiceArgs: Shizuku.UserServiceArgs by lazy {
         Shizuku.UserServiceArgs(
             ComponentName(BuildConfig.APPLICATION_ID, GhostBridgeUserService::class.java.name)
@@ -221,7 +225,12 @@ class ShizukuManager {
                     lastError = if (ok) "" else msg
                 )
             }
-            if (ok) DiagnosticLog.info(tag, msg) else DiagnosticLog.error(tag, msg)
+            if (ok) {
+                displayBlanked = true
+                DiagnosticLog.info(tag, msg)
+            } else {
+                DiagnosticLog.error(tag, msg)
+            }
             ok to msg
         }.getOrElse {
             val msg = it.message ?: "Remote exception during screen off"
@@ -242,7 +251,12 @@ class ShizukuManager {
                     lastError = if (ok) "" else msg
                 )
             }
-            if (ok) DiagnosticLog.info(tag, msg) else DiagnosticLog.error(tag, msg)
+            if (ok) {
+                displayBlanked = false
+                DiagnosticLog.info(tag, msg)
+            } else {
+                DiagnosticLog.error(tag, msg)
+            }
             ok to msg
         }.getOrElse {
             val msg = it.message ?: "Remote exception during wake display"
@@ -384,6 +398,8 @@ class ShizukuManager {
     }
 
     suspend fun captureScreenPeek(
+        fullW: Int,
+        fullH: Int,
         maxWidth: Int,
         quality: Int,
         format: String = "WEBP",
@@ -391,8 +407,12 @@ class ShizukuManager {
         skipUnchanged: Boolean = false
     ): String = withContext(Dispatchers.IO) {
         val svc = userService ?: return@withContext ""
-        runCatching { svc.captureScreenPeekV2(maxWidth, quality, format, grayscale, skipUnchanged).orEmpty() }
+        runCatching { svc.captureScreenPeekFast(fullW, fullH, maxWidth, quality, format, grayscale, skipUnchanged).orEmpty() }
             .getOrDefault("")
+    }
+
+    suspend fun stopPeekDisplay() = withContext(Dispatchers.IO) {
+        runCatching { userService?.stopPeekDisplay() }
     }
 
     suspend fun dumpUiElements(): String = withContext(Dispatchers.IO) {

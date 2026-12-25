@@ -25,5 +25,7 @@ interface IGhostBridgeUserService {
     boolean injectKeycode(int keycode) = 22;
     boolean lockPhone() = 23;
     String captureScreenPeekV2(int maxWidth, int quality, String format, boolean grayscale, boolean skipUnchanged) = 24;
+    String captureScreenPeekFast(int fullW, int fullH, int maxWidth, int quality, String format, boolean grayscale, boolean skipUnchanged) = 25;
+    void stopPeekDisplay() = 26;
     void destroy() = 16777114;
 }

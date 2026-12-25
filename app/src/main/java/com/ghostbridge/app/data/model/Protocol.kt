@@ -112,6 +112,7 @@ object MessageType {
     const val PEEK_KEYCODE = "PEEK_KEYCODE"
     const val PEEK_DUMP_UI = "PEEK_DUMP_UI"
     const val PEEK_UI_ELEMENTS = "PEEK_UI_ELEMENTS"
+    const val PEEK_STOP = "PEEK_STOP"
 
     // LiteBeat Direct Library & Screen-Off Playback Bridge
     const val LB_GET_SONGS = "LB_GET_SONGS"
@@ -147,6 +148,8 @@ data class HostTelemetry(
     val isDefaultDialer: Boolean = false,
     val ghostGuardEnabled: Boolean = true,
     val screenInteractive: Boolean = true,
+    val keyguardLocked: Boolean = false,
+    val displayBlanked: Boolean = false,
     val torchOn: Boolean = false,
     val ringerMode: RingerMode = RingerMode.NORMAL,
     val mediaVolume: Int = 0,

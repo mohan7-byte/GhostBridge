@@ -1,6 +1,7 @@
 package com.ghostbridge.app.host.controls
 
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -35,6 +36,7 @@ class HostDeviceControls(private val context: Context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private val keyguardManager = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
     private val telephonyManager = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
     private val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -246,6 +248,8 @@ class HostDeviceControls(private val context: Context) {
     }
 
     fun isScreenInteractive(): Boolean = powerManager?.isInteractive ?: true
+
+    fun isKeyguardLocked(): Boolean = keyguardManager?.isKeyguardLocked ?: false
 
     @SuppressLint("MissingPermission")
     fun isMobileDataEnabled(): Boolean {

@@ -55,6 +55,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -113,6 +114,9 @@ private val PEEK_PRESETS = listOf(
 fun BluetoothPeekScreen(
     peekFrame: PeekFramePayload?,
     peekUiElements: PeekUiElementsPayload?,
+    screenInteractive: Boolean,
+    keyguardLocked: Boolean,
+    displayBlanked: Boolean,
     preset: String,
     peekWidth: Int,
     peekQuality: Int,
@@ -128,6 +132,7 @@ fun BluetoothPeekScreen(
     onKeycode: (Int) -> Unit,
     onLockPhone: () -> Unit,
     onForceScreenOff: () -> Unit,
+    onStopPeek: () -> Unit,
     onExit: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -136,9 +141,22 @@ fun BluetoothPeekScreen(
     var showTypeDialog by remember { mutableStateOf(false) }
     var showQualityDialog by remember { mutableStateOf(false) }
     var imageSize by remember { mutableStateOf(IntSize.Zero) }
+    var lastRequestAtMs by remember { mutableLongStateOf(0L) }
+    var lastReceivedAtMs by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(peekFrame?.timestampMs) {
+        if ((peekFrame?.timestampMs ?: 0L) > 0L) {
+            lastReceivedAtMs = System.currentTimeMillis()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { onStopPeek() }
+    }
 
     fun refreshNow(skipUnchanged: Boolean = false) {
         if (mode == PeekMode.IMAGE) {
+            lastRequestAtMs = System.currentTimeMillis()
             onCapture(peekWidth, peekQuality, peekFormat, peekGrayscale, skipUnchanged)
         } else {
             onDumpUi()
@@ -147,21 +165,33 @@ fun BluetoothPeekScreen(
 
     fun refreshAfterAction() {
         scope.launch {
-            delay(480L)
+            delay(320L)
             refreshNow(skipUnchanged = false)
         }
     }
 
-    BackHandler { onExit() }
+    BackHandler {
+        onStopPeek()
+        onExit()
+    }
 
     LaunchedEffect(mode) {
         refreshNow(skipUnchanged = false)
     }
 
+    // Live-paced Auto loop: waits for previous frame (max 1.4s timeout) so Bluetooth never queues backlog!
     LaunchedEffect(autoRefresh, mode, peekWidth, peekQuality, peekFormat, peekGrayscale, autoIntervalMs) {
         while (autoRefresh) {
-            delay(if (mode == PeekMode.IMAGE) autoIntervalMs else 3_000L)
-            refreshNow(skipUnchanged = true)
+            delay(if (mode == PeekMode.IMAGE) autoIntervalMs else 2_500L)
+            if (mode == PeekMode.IMAGE) {
+                val now = System.currentTimeMillis()
+                val inFlight = lastRequestAtMs > lastReceivedAtMs && (now - lastRequestAtMs) < 1_400L
+                if (!inFlight) {
+                    refreshNow(skipUnchanged = true)
+                }
+            } else {
+                refreshNow(skipUnchanged = false)
+            }
         }
     }
 
@@ -240,30 +270,39 @@ fun BluetoothPeekScreen(
                 }
             }
 
-            // Live Size / Speed / Preset Strip
-            if (mode == PeekMode.IMAGE) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(GhostColors.Background)
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val grayTag = if (peekGrayscale) " • Gray" else ""
+            // Live Size / Speed / Screen-State Strip
+            val lockShort = when {
+                !screenInteractive && keyguardLocked -> "Asleep•Locked"
+                !screenInteractive -> "Asleep"
+                keyguardLocked -> "Locked"
+                displayBlanked -> "Blank•Open"
+                else -> "Awake•Open"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(GhostColors.Background)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (mode == PeekMode.IMAGE) {
+                        val g = if (peekGrayscale) " G" else ""
+                        "$lockShort • ${peekWidth}px q$peekQuality$g"
+                    } else {
+                        lockShort
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (keyguardLocked) GhostColors.Primary else GhostColors.Warning,
+                    modifier = Modifier.weight(1f)
+                )
+                if (mode == PeekMode.IMAGE && statsLabel.isNotEmpty()) {
                     Text(
-                        text = "$preset • ${peekWidth}px $peekFormat q$peekQuality$grayTag",
+                        text = statsLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = GhostColors.TextSecondary,
-                        modifier = Modifier.weight(1f)
+                        fontWeight = FontWeight.SemiBold,
+                        color = GhostColors.Secondary
                     )
-                    if (statsLabel.isNotEmpty()) {
-                        Text(
-                            text = statsLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = GhostColors.Secondary
-                        )
-                    }
                 }
             }
 
@@ -600,9 +639,9 @@ private fun PeekQualityDialog(
                 }
 
                 Spacer(Modifier.height(2.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Auto:", style = MaterialTheme.typography.labelMedium, color = GhostColors.TextSecondary)
-                    listOf(500L to "0.5s", 1000L to "1s", 2000L to "2s").forEach { (ms, lbl) ->
+                    listOf(250L to "0.25s", 500L to "0.5s", 1000L to "1s", 2000L to "2s").forEach { (ms, lbl) ->
                         FilterChip(
                             selected = intervalMs == ms,
                             onClick = { intervalMs = ms },

@@ -128,6 +128,7 @@ class HostForegroundService : Service() {
                     }
                 }
                 Intent.ACTION_SCREEN_OFF,
+                Intent.ACTION_USER_PRESENT,
                 Intent.ACTION_BATTERY_CHANGED,
                 WifiManager.WIFI_STATE_CHANGED_ACTION,
                 AudioManager.RINGER_MODE_CHANGED_ACTION -> {
@@ -583,15 +584,23 @@ class HostForegroundService : Service() {
             MessageType.LOCK_PHONE -> {
                 val (ok, msg) = app.shizukuManager.lockPhone()
                 if (!ok) sendResult(envelope.id, MessageType.LOCK_PHONE, false, msg)
+                delay(350L)
                 pushTelemetry()
             }
 
             // --- Bluetooth Peek Mode + Text/UI Dump Control (Zero Hotspot) ---
+            MessageType.PEEK_STOP -> {
+                scope.launch(Dispatchers.IO) { app.shizukuManager.stopPeekDisplay() }
+            }
+
             MessageType.PEEK_CAPTURE -> {
                 val req = runCatching { BridgeJson.decodePayload<PeekCapturePayload>(envelope) }.getOrNull()
                     ?: PeekCapturePayload()
                 scope.launch(Dispatchers.IO) {
+                    val (fullW, fullH) = getHostDisplayDimensions()
                     val raw = app.shizukuManager.captureScreenPeek(
+                        fullW = fullW,
+                        fullH = fullH,
                         maxWidth = req.maxWidth,
                         quality = req.quality,
                         format = req.format,
@@ -868,6 +877,8 @@ class HostForegroundService : Service() {
             isDefaultDialer = PermissionHelper.isDefaultDialer(applicationContext),
             ghostGuardEnabled = ghostGuardEnabled,
             screenInteractive = controls.isScreenInteractive(),
+            keyguardLocked = controls.isKeyguardLocked(),
+            displayBlanked = app.shizukuManager.displayBlanked,
             torchOn = controls.isTorchOn(),
             ringerMode = controls.getRingerMode(),
             mediaVolume = controls.getMediaVolume(),
@@ -895,11 +906,20 @@ class HostForegroundService : Service() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun getHostDisplayDimensions(): Pair<Int, Int> {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager ?: return 1080 to 2340
+        val dm = android.util.DisplayMetrics()
+        wm.defaultDisplay?.getRealMetrics(dm)
+        return dm.widthPixels to dm.heightPixels
+    }
+
     private fun registerSystemReceivers() {
         if (receiversRegistered) return
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
             addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)

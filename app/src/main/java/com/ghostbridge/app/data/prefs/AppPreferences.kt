@@ -118,7 +118,7 @@ class AppPreferences(private val context: Context) {
             peekQuality = (prefs[Keys.PEEK_QUALITY] ?: 35).coerceIn(10, 85),
             peekFormat = prefs[Keys.PEEK_FORMAT] ?: "WEBP",
             peekGrayscale = prefs[Keys.PEEK_GRAYSCALE] ?: false,
-            peekAutoIntervalMs = (prefs[Keys.PEEK_AUTO_INTERVAL] ?: 1000L).coerceIn(400L, 5000L),
+            peekAutoIntervalMs = (prefs[Keys.PEEK_AUTO_INTERVAL] ?: 1000L).coerceIn(250L, 5000L),
             quickApps = quickApps
         )
     }
@@ -191,7 +191,7 @@ class AppPreferences(private val context: Context) {
             it[Keys.PEEK_QUALITY] = quality.coerceIn(10, 85)
             it[Keys.PEEK_FORMAT] = format
             it[Keys.PEEK_GRAYSCALE] = grayscale
-            it[Keys.PEEK_AUTO_INTERVAL] = autoIntervalMs.coerceIn(400L, 5000L)
+            it[Keys.PEEK_AUTO_INTERVAL] = autoIntervalMs.coerceIn(250L, 5000L)
         }
     }
 

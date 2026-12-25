@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Refresh
@@ -163,6 +164,20 @@ fun HomeTab(
                 label = if (telemetry.shizukuBound) "Shizuku Active" else "Shizuku Off",
                 accent = if (telemetry.shizukuBound) GhostColors.Secondary else GhostColors.Warning
             )
+            if (isConnected) {
+                val (screenLabel, screenIcon, screenAccent) = when {
+                    !telemetry.screenInteractive && telemetry.keyguardLocked -> Triple("Asleep • Locked", Icons.Rounded.Lock, GhostColors.Primary)
+                    !telemetry.screenInteractive -> Triple("Asleep", Icons.Rounded.ScreenLockPortrait, GhostColors.Primary)
+                    telemetry.keyguardLocked -> Triple("Awake • Locked", Icons.Rounded.Lock, GhostColors.Warning)
+                    telemetry.displayBlanked -> Triple("Blanked • Unlocked", Icons.Rounded.ScreenLockPortrait, GhostColors.Secondary)
+                    else -> Triple("Awake • Unlocked", Icons.Rounded.LockOpen, GhostColors.Warning)
+                }
+                StatusPill(
+                    icon = screenIcon,
+                    label = screenLabel,
+                    accent = screenAccent
+                )
+            }
         }
 
         // Connection Prompt when Offline
@@ -443,20 +458,31 @@ fun HomeTab(
                     )
                 }
 
-                // Lock Phone button (KEYCODE_SLEEP = 223, never wakes an already sleeping phone!)
+                // Lock Phone button (KEYCODE_SLEEP = 223, reflects live Keyguard lock state!)
+                val isFullyLocked = telemetry.keyguardLocked && !telemetry.screenInteractive
                 Button(
                     onClick = onLockPhone,
                     enabled = isConnected,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = GhostColors.SurfaceElevated,
-                        contentColor = GhostColors.Warning
+                        containerColor = if (isFullyLocked) GhostColors.Secondary.copy(alpha = 0.22f) else GhostColors.SurfaceElevated,
+                        contentColor = if (isFullyLocked) GhostColors.Secondary else GhostColors.Warning
                     )
                 ) {
-                    Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(
+                        imageVector = if (isFullyLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
                     Spacer(Modifier.width(8.dp))
-                    Text("Lock Redmi (Keyguard Sleep)")
+                    Text(
+                        text = when {
+                            isFullyLocked -> "Redmi Locked ✓ (Tap to Sleep)"
+                            telemetry.keyguardLocked -> "Locked (Awake) • Tap to Sleep"
+                            else -> "Lock Redmi (Screen Unlocked)"
+                        }
+                    )
                 }
 
                 // Ringer Mode Segmented Chips

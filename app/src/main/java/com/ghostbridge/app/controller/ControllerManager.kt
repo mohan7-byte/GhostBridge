@@ -313,7 +313,10 @@ class ControllerManager(
         sendEmpty(MessageType.FIND_DEVICE_STOP, "Stop alarm")
     }
 
-    fun lockPhone() = sendEmpty(MessageType.LOCK_PHONE, "Lock Phone")
+    fun lockPhone() {
+        _telemetry.value = _telemetry.value.copy(screenInteractive = false, keyguardLocked = true)
+        sendEmpty(MessageType.LOCK_PHONE, "Lock Phone")
+    }
 
     // --- Bluetooth Peek Mode (Zero Hotspot) ---
     fun capturePeek(
@@ -331,6 +334,8 @@ class ControllerManager(
     )
 
     fun dumpPeekUi() = sendEmpty(MessageType.PEEK_DUMP_UI, "Screen text dump")
+
+    fun stopPeek() = sendEmpty(MessageType.PEEK_STOP, "Stop BT Peek")
 
     fun sendPeekTap(x: Int, y: Int) = sendEnvelope(
         BridgeJson.envelope(MessageType.PEEK_TAP, PeekTapPayload(x, y)),
