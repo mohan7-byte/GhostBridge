@@ -73,7 +73,7 @@ class GhostBridgeNotificationListener : NotificationListenerService() {
         }.getOrDefault(pkg)
 
         // Capture real Notification.Action buttons (Reply / Mark as Read / etc.)
-        val rawActions = notif.actions.orEmpty()
+        val rawActions = notif.actions?.filterNotNull().orEmpty()
         val mirroredActions = mutableListOf<MirroredNotifAction>()
         if (rawActions.isNotEmpty()) {
             actionStore[sbn.key] = rawActions
@@ -210,6 +210,6 @@ class GhostBridgeNotificationListener : NotificationListenerService() {
         var instance: GhostBridgeNotificationListener? = null
             private set
 
-        private val actionStore = ConcurrentHashMap<String, Array<Notification.Action>>()
+        private val actionStore = ConcurrentHashMap<String, List<Notification.Action>>()
     }
 }
