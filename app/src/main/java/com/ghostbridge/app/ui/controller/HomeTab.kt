@@ -1,0 +1,572 @@
+package com.ghostbridge.app.ui.controller
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatteryFull
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.BluetoothConnected
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DataUsage
+import androidx.compose.material.icons.rounded.FlashlightOff
+import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RingVolume
+import androidx.compose.material.icons.rounded.ScreenLockPortrait
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SignalCellular4Bar
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.ghostbridge.app.data.model.ConnectionState
+import com.ghostbridge.app.data.model.ConnectionStatus
+import com.ghostbridge.app.data.model.HostTelemetry
+import com.ghostbridge.app.data.model.RingerMode
+import com.ghostbridge.app.ui.theme.GhostColors
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun HomeTab(
+    connState: ConnectionState,
+    telemetry: HostTelemetry,
+    savedHostName: String?,
+    onConnectClick: () -> Unit,
+    onReconnectClick: () -> Unit,
+    onDisconnectClick: () -> Unit,
+    onRefreshClick: () -> Unit,
+    onStartMirrorClick: () -> Unit,
+    onForceScreenOff: () -> Unit,
+    onWakeDisplay: () -> Unit,
+    onTestScreenOff3s: () -> Unit,
+    onToggleGhostGuard: (Boolean) -> Unit,
+    onToggleMobileData: (Boolean) -> Unit,
+    onToggleTorch: (Boolean) -> Unit,
+    onSetRingerMode: (RingerMode) -> Unit,
+    onPushClipboard: () -> Unit,
+    onPullClipboard: () -> Unit,
+    onStartFindRedmi: () -> Unit,
+    onStopFindRedmi: () -> Unit
+) {
+    val isConnected = connState.status == ConnectionStatus.CONNECTED
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Live Telemetry Pills
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            StatusPill(
+                icon = if (isConnected) Icons.Rounded.BluetoothConnected else Icons.Rounded.Bluetooth,
+                label = when (connState.status) {
+                    ConnectionStatus.CONNECTED -> "BT Linked"
+                    ConnectionStatus.CONNECTING -> "Connecting"
+                    ConnectionStatus.RECONNECTING -> "Retrying"
+                    else -> "Offline"
+                },
+                accent = if (isConnected) GhostColors.Secondary else GhostColors.Danger
+            )
+            StatusPill(
+                icon = when {
+                    telemetry.isCharging -> Icons.Rounded.BatteryChargingFull
+                    telemetry.batteryPercent in 0..15 -> Icons.Rounded.BatteryAlert
+                    else -> Icons.Rounded.BatteryFull
+                },
+                label = if (telemetry.batteryPercent >= 0) {
+                    "${telemetry.batteryPercent}%${if (telemetry.isCharging) " ⚡" else ""}"
+                } else {
+                    "Battery --"
+                },
+                accent = when {
+                    telemetry.batteryPercent in 0..15 && !telemetry.isCharging -> GhostColors.Danger
+                    telemetry.isCharging -> GhostColors.Secondary
+                    else -> GhostColors.Primary
+                }
+            )
+            StatusPill(
+                icon = Icons.Rounded.SignalCellular4Bar,
+                label = if (isConnected) {
+                    "${telemetry.networkType} (${telemetry.signalLevel}/4)"
+                } else {
+                    "Signal --"
+                },
+                accent = GhostColors.Primary
+            )
+            StatusPill(
+                icon = Icons.Rounded.Shield,
+                label = if (telemetry.shizukuBound) "Shizuku Active" else "Shizuku Off",
+                accent = if (telemetry.shizukuBound) GhostColors.Secondary else GhostColors.Warning
+            )
+        }
+
+        // Connection Prompt when Offline
+        if (!isConnected) {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
+                border = BorderStroke(1.dp, GhostColors.Primary.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = if (savedHostName.isNullOrBlank()) {
+                            "Connect to Redmi Host"
+                        } else {
+                            "Saved Host: $savedHostName"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = GhostColors.TextPrimary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = connState.detail.ifBlank {
+                            "Keep Bluetooth on and GhostBridge Host running on your Redmi."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GhostColors.TextSecondary
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!savedHostName.isNullOrBlank()) {
+                            Button(
+                                onClick = onReconnectClick,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Reconnect")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onConnectClick,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (savedHostName.isNullOrBlank()) "Choose Host" else "Change Host")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Primary Mirroring CTA Card (Layer 2 entry point — wired in Milestone 3)
+        Card(
+            onClick = onStartMirrorClick,
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF0E293B)),
+            border = BorderStroke(1.dp, GhostColors.Primary.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(GhostColors.Primary.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Cast,
+                        contentDescription = null,
+                        tint = GhostColors.Primary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Start Screen Mirror",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = GhostColors.TextPrimary
+                    )
+                    Text(
+                        "On-demand Hotspot + scrcpy-server v3.1 (Milestone 3)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GhostColors.TextSecondary
+                    )
+                }
+                if (isConnected) {
+                    IconButton(onClick = onRefreshClick) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = "Refresh Telemetry",
+                            tint = GhostColors.Primary
+                        )
+                    }
+                }
+            }
+        }
+
+        // Screen-Off & Ghost-Touch Guard Card
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Security, contentDescription = null, tint = GhostColors.Secondary)
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Ghost-Touch Auto-Guard",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = GhostColors.TextPrimary
+                        )
+                        Text(
+                            "Auto-blanks Redmi screen on wake events",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GhostColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = telemetry.ghostGuardEnabled,
+                        enabled = isConnected,
+                        onCheckedChange = onToggleGhostGuard
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onForceScreenOff,
+                        enabled = isConnected,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = GhostColors.Secondary,
+                            contentColor = GhostColors.OnSecondary
+                        )
+                    ) {
+                        Icon(Icons.Rounded.ScreenLockPortrait, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Screen Off")
+                    }
+                    OutlinedButton(
+                        onClick = onWakeDisplay,
+                        enabled = isConnected,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.WbSunny, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Wake")
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onTestScreenOff3s,
+                    enabled = isConnected,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Timer, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Test Screen Off (3s)")
+                }
+            }
+        }
+
+        // Quick Control Center
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    "Quick Controls",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = GhostColors.TextPrimary
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QuickToggleTile(
+                        title = "Mobile Data",
+                        value = if (telemetry.mobileDataEnabled) "ON" else "OFF",
+                        active = telemetry.mobileDataEnabled,
+                        icon = Icons.Rounded.DataUsage,
+                        enabled = isConnected,
+                        onClick = { onToggleMobileData(!telemetry.mobileDataEnabled) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    QuickToggleTile(
+                        title = "Torch",
+                        value = if (telemetry.torchOn) "ON" else "OFF",
+                        active = telemetry.torchOn,
+                        icon = if (telemetry.torchOn) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
+                        enabled = isConnected,
+                        onClick = { onToggleTorch(!telemetry.torchOn) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Ringer Mode Segmented Chips
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Ringer Mode",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = GhostColors.TextSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        RingerChip(
+                            label = "Ring",
+                            icon = Icons.Rounded.RingVolume,
+                            selected = telemetry.ringerMode == RingerMode.NORMAL,
+                            enabled = isConnected,
+                            onClick = { onSetRingerMode(RingerMode.NORMAL) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        RingerChip(
+                            label = "Vibrate",
+                            icon = Icons.Rounded.Vibration,
+                            selected = telemetry.ringerMode == RingerMode.VIBRATE,
+                            enabled = isConnected,
+                            onClick = { onSetRingerMode(RingerMode.VIBRATE) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        RingerChip(
+                            label = "Silent",
+                            icon = Icons.Rounded.VolumeOff,
+                            selected = telemetry.ringerMode == RingerMode.SILENT,
+                            enabled = isConnected,
+                            onClick = { onSetRingerMode(RingerMode.SILENT) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // 2-Way Clipboard Sync
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onPushClipboard,
+                        enabled = isConnected,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Push Clip")
+                    }
+                    OutlinedButton(
+                        onClick = onPullClipboard,
+                        enabled = isConnected,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pull Clip")
+                    }
+                }
+
+                // Find My Redmi
+                Button(
+                    onClick = {
+                        if (telemetry.findAlarmActive) onStopFindRedmi() else onStartFindRedmi()
+                    },
+                    enabled = isConnected,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (telemetry.findAlarmActive) GhostColors.Danger else GhostColors.SurfaceElevated,
+                        contentColor = GhostColors.TextPrimary
+                    )
+                ) {
+                    Icon(
+                        imageVector = if (telemetry.findAlarmActive) {
+                            Icons.Rounded.NotificationsOff
+                        } else {
+                            Icons.Rounded.NotificationsActive
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (telemetry.findAlarmActive) "Stop Redmi Alarm" else "Find My Redmi")
+                }
+            }
+        }
+
+        if (isConnected) {
+            OutlinedButton(
+                onClick = onDisconnectClick,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Disconnect Bluetooth", color = GhostColors.TextSecondary)
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun StatusPill(
+    icon: ImageVector,
+    label: String,
+    accent: Color
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = accent.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = accent
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickToggleTile(
+    title: String,
+    value: String,
+    active: Boolean,
+    icon: ImageVector,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (active) GhostColors.Primary.copy(alpha = 0.18f) else GhostColors.SurfaceVariant
+        ),
+        border = BorderStroke(
+            1.dp,
+            if (active) GhostColors.Primary.copy(alpha = 0.55f) else GhostColors.Border.copy(alpha = 0.6f)
+        ),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (active) GhostColors.Primary else GhostColors.TextSecondary,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = GhostColors.TextPrimary
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (active) GhostColors.Primary else GhostColors.TextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun RingerChip(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        enabled = enabled,
+        label = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(label, style = MaterialTheme.typography.labelSmall)
+            }
+        },
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = GhostColors.Primary.copy(alpha = 0.2f),
+            selectedLabelColor = GhostColors.Primary
+        ),
+        modifier = modifier
+    )
+}

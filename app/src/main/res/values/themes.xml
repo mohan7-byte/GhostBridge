@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.GhostBridge" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/gb_bg_dark</item>
+        <item name="android:statusBarColor">@color/gb_bg_dark</item>
+        <item name="android:navigationBarColor">@color/gb_surface_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

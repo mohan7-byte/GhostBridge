@@ -1,0 +1,533 @@
+package com.ghostbridge.app.ui.controller
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.BluetoothConnected
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.ghostbridge.app.GhostBridgeApp
+import com.ghostbridge.app.data.model.BluetoothDeviceInfo
+import com.ghostbridge.app.data.model.ConnectionStatus
+import com.ghostbridge.app.data.prefs.UserSettings
+import com.ghostbridge.app.ui.permissions.PermissionHelper
+import com.ghostbridge.app.ui.theme.GhostColors
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+private enum class ControllerTab(val label: String, val icon: ImageVector) {
+    HOME("Home", Icons.Rounded.Home),
+    MUSIC("Music", Icons.Rounded.MusicNote),
+    CALLS("Calls", Icons.Rounded.Call),
+    ALERTS("Alerts", Icons.Rounded.Notifications)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ControllerScaffold(
+    onSwitchRole: () -> Unit
+) {
+    val context = LocalContext.current
+    val app = context.applicationContext as GhostBridgeApp
+    val controller = app.controllerManager
+    val scope = rememberCoroutineScope()
+
+    val settings by app.preferences.settings.collectAsState(initial = UserSettings())
+    val connState by controller.connectionState.collectAsState()
+    val telemetry by controller.telemetry.collectAsState()
+    val mediaState by controller.mediaState.collectAsState()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    var activeTab by rememberSaveable { mutableStateOf(ControllerTab.HOME) }
+    var showDevicePicker by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var pairedDevices by remember { mutableStateOf<List<BluetoothDeviceInfo>>(emptyList()) }
+    var autoConnectTriggered by remember { mutableStateOf(false) }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        pairedDevices = controller.getPairedDevices()
+        controller.autoConnectIfConfigured(settings)
+    }
+
+    LaunchedEffect(Unit) {
+        controller.toastEvents.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(settings.hostMacAddress) {
+        if (!autoConnectTriggered && !settings.hostMacAddress.isNullOrBlank()) {
+            autoConnectTriggered = true
+            if (PermissionHelper.hasBluetoothConnectPermission(context)) {
+                controller.autoConnectIfConfigured(settings)
+            }
+        }
+    }
+
+    fun openDevicePicker() {
+        if (!PermissionHelper.hasBluetoothConnectPermission(context)) {
+            permLauncher.launch(PermissionHelper.requiredRuntimePermissions())
+            return
+        }
+        if (!controller.isBluetoothEnabled()) {
+            runCatching { context.startActivity(PermissionHelper.bluetoothEnableIntent()) }
+            return
+        }
+        pairedDevices = controller.getPairedDevices()
+        showDevicePicker = true
+    }
+
+    Scaffold(
+        containerColor = GhostColors.Background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = "GhostBridge",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = when (connState.status) {
+                                ConnectionStatus.CONNECTED -> {
+                                    val ping = connState.lastPingMs?.let { " • ${it}ms" } ?: ""
+                                    "Linked: ${connState.remoteName ?: "Host"}$ping"
+                                }
+                                else -> connState.detail.ifBlank { "Tap Bluetooth to select Host" }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (connState.status == ConnectionStatus.CONNECTED) {
+                                GhostColors.Secondary
+                            } else {
+                                GhostColors.TextSecondary
+                            }
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = GhostColors.Background,
+                    titleContentColor = GhostColors.TextPrimary
+                ),
+                actions = {
+                    IconButton(onClick = { openDevicePicker() }) {
+                        Icon(
+                            imageVector = if (connState.status == ConnectionStatus.CONNECTED) {
+                                Icons.Rounded.BluetoothConnected
+                            } else {
+                                Icons.Rounded.Bluetooth
+                            },
+                            contentDescription = "Connect Host",
+                            tint = if (connState.status == ConnectionStatus.CONNECTED) {
+                                GhostColors.Secondary
+                            } else {
+                                GhostColors.Primary
+                            }
+                        )
+                    }
+                    IconButton(onClick = { showSettingsDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            tint = GhostColors.TextSecondary
+                        )
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            NavigationBar(
+                containerColor = GhostColors.Surface,
+                tonalElevation = 0.dp
+            ) {
+                ControllerTab.entries.forEach { tab ->
+                    val selected = activeTab == tab
+                    NavigationBarItem(
+                        selected = selected,
+                        onClick = { activeTab = tab },
+                        icon = {
+                            Icon(imageVector = tab.icon, contentDescription = tab.label)
+                        },
+                        label = { Text(tab.label) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = GhostColors.Primary,
+                            selectedTextColor = GhostColors.Primary,
+                            indicatorColor = GhostColors.Primary.copy(alpha = 0.16f),
+                            unselectedIconColor = GhostColors.TextSecondary,
+                            unselectedTextColor = GhostColors.TextSecondary
+                        )
+                    )
+                }
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            when (activeTab) {
+                ControllerTab.HOME -> HomeTab(
+                    connState = connState,
+                    telemetry = telemetry,
+                    savedHostName = settings.hostDeviceName,
+                    onConnectClick = { openDevicePicker() },
+                    onReconnectClick = { controller.reconnectSavedHost() },
+                    onDisconnectClick = { controller.disconnect() },
+                    onRefreshClick = { controller.requestTelemetry() },
+                    onStartMirrorClick = {
+                        controller.notifyComingSoon("Hybrid Hotspot + Scrcpy mirroring arrives in Milestone 3")
+                    },
+                    onForceScreenOff = { controller.forceScreenOff() },
+                    onWakeDisplay = { controller.wakeDisplay() },
+                    onTestScreenOff3s = { controller.testScreenOff3s() },
+                    onToggleGhostGuard = { controller.setGhostGuard(it) },
+                    onToggleMobileData = { controller.setMobileData(it) },
+                    onToggleTorch = { controller.setTorch(it) },
+                    onSetRingerMode = { controller.setRingerMode(it) },
+                    onPushClipboard = { controller.pushClipboardFromDevice() },
+                    onPullClipboard = { controller.pullClipboardFromHost() },
+                    onStartFindRedmi = { controller.startFindRedmi() },
+                    onStopFindRedmi = { controller.stopFindRedmi() }
+                )
+
+                ControllerTab.MUSIC -> MusicTab(
+                    mediaState = mediaState,
+                    quickApps = settings.quickApps,
+                    onMediaAction = { controller.sendMediaControl(it) },
+                    onSeek = { controller.seekMedia(it) },
+                    onSetVolume = { controller.setMediaVolume(it) },
+                    onAdjustVolume = { controller.adjustMediaVolume(it) },
+                    onLaunchApp = { controller.launchApp(it) },
+                    onAddQuickApp = { entry ->
+                        scope.launch { app.preferences.addQuickApp(entry, settings.quickApps) }
+                    },
+                    onRemoveQuickApp = { pkg ->
+                        scope.launch { app.preferences.removeQuickApp(pkg, settings.quickApps) }
+                    }
+                )
+
+                ControllerTab.CALLS -> CallsPlaceholderTab()
+                ControllerTab.ALERTS -> AlertsPlaceholderTab()
+            }
+        }
+    }
+
+    if (showDevicePicker) {
+        DevicePickerDialog(
+            devices = pairedDevices,
+            selectedMac = settings.hostMacAddress,
+            isConnected = connState.status == ConnectionStatus.CONNECTED,
+            onDismiss = { showDevicePicker = false },
+            onRefresh = { pairedDevices = controller.getPairedDevices() },
+            onSelect = { device ->
+                showDevicePicker = false
+                controller.connectToHost(device)
+            },
+            onDisconnect = {
+                showDevicePicker = false
+                controller.disconnect()
+            }
+        )
+    }
+
+    if (showSettingsDialog) {
+        ControllerSettingsDialog(
+            settings = settings,
+            onDismiss = { showSettingsDialog = false },
+            onSaveThresholds = { low, high ->
+                scope.launch { app.preferences.setBatteryThresholds(low, high) }
+            },
+            onToggleAutoConnect = { enabled ->
+                scope.launch { app.preferences.setAutoConnect(enabled) }
+            },
+            onToggleExternalScrcpy = { enabled ->
+                scope.launch { app.preferences.setUseExternalScrcpy(enabled) }
+            },
+            onRequestPermissions = {
+                permLauncher.launch(PermissionHelper.requiredRuntimePermissions())
+            },
+            onSwitchRole = {
+                showSettingsDialog = false
+                controller.disconnect()
+                onSwitchRole()
+            }
+        )
+    }
+}
+
+@Composable
+private fun DevicePickerDialog(
+    devices: List<BluetoothDeviceInfo>,
+    selectedMac: String?,
+    isConnected: Boolean,
+    onDismiss: () -> Unit,
+    onRefresh: () -> Unit,
+    onSelect: (BluetoothDeviceInfo) -> Unit,
+    onDisconnect: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = GhostColors.Surface,
+        title = { Text("Select Paired Host Phone") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Choose your Redmi Host device running GhostBridge Host Mode.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GhostColors.TextSecondary
+                )
+                if (devices.isEmpty()) {
+                    Text(
+                        "No paired Bluetooth devices found. Pair both phones in Android Settings first.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = GhostColors.Warning,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(devices, key = { it.address }) { device ->
+                            val isSelected = device.address == selectedMac
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelect(device) },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelected) {
+                                        GhostColors.Primary.copy(alpha = 0.14f)
+                                    } else {
+                                        GhostColors.SurfaceVariant
+                                    }
+                                ),
+                                border = if (isSelected) {
+                                    BorderStroke(1.dp, GhostColors.Primary.copy(alpha = 0.5f))
+                                } else null
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Bluetooth,
+                                        contentDescription = null,
+                                        tint = if (isSelected) GhostColors.Primary else GhostColors.TextSecondary
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            device.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = GhostColors.TextPrimary
+                                        )
+                                        Text(
+                                            device.address,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = GhostColors.TextSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            Row {
+                if (isConnected) {
+                    TextButton(onClick = onDisconnect) {
+                        Text("Disconnect", color = GhostColors.Danger)
+                    }
+                }
+                TextButton(onClick = onRefresh) {
+                    Text("Refresh")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
+}
+
+@Composable
+private fun ControllerSettingsDialog(
+    settings: UserSettings,
+    onDismiss: () -> Unit,
+    onSaveThresholds: (Int, Int) -> Unit,
+    onToggleAutoConnect: (Boolean) -> Unit,
+    onToggleExternalScrcpy: (Boolean) -> Unit,
+    onRequestPermissions: () -> Unit,
+    onSwitchRole: () -> Unit
+) {
+    var low by remember(settings.lowBatteryThreshold) { mutableIntStateOf(settings.lowBatteryThreshold) }
+    var high by remember(settings.highBatteryThreshold) { mutableIntStateOf(settings.highBatteryThreshold) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = GhostColors.Surface,
+        title = { Text("Controller Settings") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-Reconnect", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Keep retrying Host over Bluetooth",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GhostColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = settings.autoConnectEnabled,
+                        onCheckedChange = onToggleAutoConnect
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("External Scrcpy Client", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Used in Milestone 3 mirroring mode",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GhostColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = settings.useExternalScrcpy,
+                        onCheckedChange = onToggleExternalScrcpy
+                    )
+                }
+
+                HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.6f))
+
+                Column {
+                    Text(
+                        "Low Battery Alert: $low%",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GhostColors.TextPrimary
+                    )
+                    Slider(
+                        value = low.toFloat(),
+                        onValueChange = { low = it.roundToInt() },
+                        onValueChangeFinished = { onSaveThresholds(low, high) },
+                        valueRange = 5f..40f
+                    )
+                }
+
+                Column {
+                    Text(
+                        "High Charge Alert: $high%",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GhostColors.TextPrimary
+                    )
+                    Slider(
+                        value = high.toFloat(),
+                        onValueChange = { high = it.roundToInt() },
+                        onValueChangeFinished = { onSaveThresholds(low, high) },
+                        valueRange = 70f..100f
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onRequestPermissions,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Check Runtime Permissions")
+                }
+
+                Button(
+                    onClick = onSwitchRole,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Switch Device Role")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done")
+            }
+        }
+    )
+}

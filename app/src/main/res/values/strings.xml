@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">GhostBridge</string>
+    <string name="notification_listener_label">GhostBridge Media &amp; Alerts Listener</string>
+    <string name="host_channel_name">Host Background Link</string>
+    <string name="host_channel_desc">Keeps GhostBridge Bluetooth server active on the Host device.</string>
+    <string name="battery_alert_channel_name">Redmi Battery Alerts</string>
+    <string name="battery_alert_channel_desc">High-priority warnings when Host battery is low or nearly full.</string>
+</resources>

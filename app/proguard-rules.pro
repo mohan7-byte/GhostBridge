@@ -1,0 +1,5 @@
+-keep class com.ghostbridge.app.host.shizuku.GhostBridgeUserService { *; }
+-keep class com.ghostbridge.app.IGhostBridgeUserService { *; }
+-keep class com.ghostbridge.app.IGhostBridgeUserService$Stub { *; }
+-keep class kotlinx.serialization.** { *; }
+-dontwarn java.lang.invoke.**

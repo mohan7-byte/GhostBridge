@@ -1,0 +1,5 @@
+<resources>
+    <color name="gb_bg_dark">#FF0E1116</color>
+    <color name="gb_surface_dark">#FF161B22</color>
+    <color name="gb_accent_cyan">#FF38BDF8</color>
+</resources>
