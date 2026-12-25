@@ -107,7 +107,10 @@ class ControllerManager(
             preferences.settings.collect { latestSettings = it }
         }
         scope.launch {
-            btClient.incoming.collect { handleIncoming(it) }
+            btClient.incoming.collect { envelope ->
+                runCatching { handleIncoming(envelope) }
+                    .onFailure { DiagnosticLog.error(tag, "Incoming ${envelope.type} error", it) }
+            }
         }
     }
 

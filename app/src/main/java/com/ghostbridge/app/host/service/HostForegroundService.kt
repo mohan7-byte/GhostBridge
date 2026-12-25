@@ -429,14 +429,19 @@ class HostForegroundService : Service() {
                     } else if (payload.autoPlay) {
                         // Launch then auto-start music playback without unlocking the broken screen!
                         scope.launch(Dispatchers.IO) {
-                            delay(1_800L)
+                            delay(2_400L)
                             MediaSessionRepository.refreshSessions()
                             MediaSessionRepository.dispatch(MediaAction.PLAY)
                             if (app.shizukuManager.status.value.serviceBound) {
-                                delay(400L)
+                                delay(600L)
                                 MediaSessionRepository.refreshSessions()
                                 if (!MediaSessionRepository.mediaState.value.isPlaying) {
                                     app.shizukuManager.execShell("input keyevent 126") // KEYCODE_MEDIA_PLAY
+                                }
+                                delay(1_200L)
+                                MediaSessionRepository.refreshSessions()
+                                if (!MediaSessionRepository.mediaState.value.isPlaying) {
+                                    app.shizukuManager.execShell("input keyevent 85") // KEYCODE_MEDIA_PLAY_PAUSE
                                 }
                             }
                             delay(800L)

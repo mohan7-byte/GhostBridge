@@ -5,6 +5,8 @@
 -keep class com.ghostbridge.app.IGhostBridgeUserService$Stub$Proxy { *; }
 -keep class rikka.shizuku.** { *; }
 -keep class moe.shizuku.** { *; }
+-keep class androidx.media.** { *; }
+-keep class android.support.v4.media.** { *; }
 
 # Keep Android entry points
 -keep class com.ghostbridge.app.GhostBridgeApp { *; }
