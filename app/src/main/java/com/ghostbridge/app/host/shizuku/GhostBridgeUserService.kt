@@ -39,7 +39,7 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
     private var lastStatus: String = "Initialized (UID ${Process.myUid()})"
 
     @Volatile
-    private var scrcpyProcess: Process? = null
+    private var scrcpyProcess: java.lang.Process? = null
 
     @Volatile
     private var bridgeServerSocket: ServerSocket? = null
