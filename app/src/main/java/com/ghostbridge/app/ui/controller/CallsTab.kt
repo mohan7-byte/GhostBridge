@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.CallMade
 import androidx.compose.material.icons.rounded.CallMissed
 import androidx.compose.material.icons.rounded.CallReceived
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
@@ -495,7 +496,8 @@ private fun RecentCallsView(
 @Composable
 fun ActiveCallOverlay(
     callState: CallStatePayload,
-    onAction: (CallActionType) -> Unit
+    onAction: (CallActionType) -> Unit,
+    onDismiss: () -> Unit
 ) {
     if (callState.state == CallStatus.IDLE) return
 
@@ -553,6 +555,14 @@ fun ActiveCallOverlay(
                         CallStatus.IDLE -> ""
                     }
                     Text(subtitle, style = MaterialTheme.typography.labelSmall, color = statusColor)
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Dismiss call bar",
+                        tint = GhostColors.TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
 

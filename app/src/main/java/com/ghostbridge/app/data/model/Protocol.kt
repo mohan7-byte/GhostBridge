@@ -70,6 +70,7 @@ object MessageType {
 
     // Quick Controls & Utilities
     const val SET_MOBILE_DATA = "SET_MOBILE_DATA"
+    const val SET_HOTSPOT = "SET_HOTSPOT"
     const val SET_TORCH = "SET_TORCH"
     const val SET_RINGER_MODE = "SET_RINGER_MODE"
     const val CLIPBOARD_PUSH = "CLIPBOARD_PUSH"
@@ -325,9 +326,9 @@ enum class HotspotMode {
 
 @Serializable
 data class StartMirrorPayload(
-    val maxSize: Int = 1080,
-    val maxFps: Int = 60,
-    val bitRate: Int = 4_000_000,
+    val maxSize: Int = 720,
+    val maxFps: Int = 30,
+    val bitRate: Int = 2_000_000,
     val useExternalScrcpy: Boolean = false
 )
 
@@ -341,5 +342,6 @@ data class MirrorStatusPayload(
     val ssid: String = "",
     val passphrase: String = "",
     val screenWidth: Int = 0,
-    val screenHeight: Int = 0
+    val screenHeight: Int = 0,
+    val scrcpyLogHint: String = ""
 )

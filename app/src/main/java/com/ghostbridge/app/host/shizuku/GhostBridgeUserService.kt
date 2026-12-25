@@ -24,13 +24,16 @@ import kotlin.system.exitProcess
 
 /**
  * Runs inside a privileged Shizuku process (UID 2000 shell on non-rooted Android 10).
- * Handles SurfaceControl display power, tethering, scrcpy-server lifecycle, and
- * same-domain SELinux TCP <-> LocalSocket("scrcpy") bridging.
+ * Handles SurfaceControl display power, mobile data, tethering, AudioSystem speaker forcing,
+ * scrcpy-server lifecycle, and ordered same-domain SELinux TCP <-> LocalSocket("scrcpy") bridging.
  */
 @Keep
 class GhostBridgeUserService : IGhostBridgeUserService.Stub {
 
     private val packageRegex = Regex("^[A-Za-z0-9._]+$")
+    private val localConnectLock = Any()
+    private val logLock = Any()
+    private val scrcpyLogBuf = StringBuilder()
 
     @Volatile
     private var lastError: String = ""
@@ -143,11 +146,35 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
     override fun setMobileDataEnabled(enabled: Boolean): Boolean {
         val cmd = if (enabled) "svc data enable" else "svc data disable"
         val out = execShell(cmd)
+        // Also update MIUI/dual-SIM keys best-effort for consistency
+        val flag = if (enabled) "1" else "0"
+        runCatching { execShell("settings put global mobile_data $flag") }
         val ok = !out.startsWith("ERROR:") && out != "TIMEOUT" && !out.contains("Killed")
         if (ok) {
             lastStatus = "Mobile data ${if (enabled) "enabled" else "disabled"}"
         }
         return ok
+    }
+
+    override fun setSpeakerphoneForce(enabled: Boolean): Boolean {
+        return try {
+            val audioSys = Class.forName("android.media.AudioSystem")
+            val setForceUse = findMethod(
+                audioSys,
+                "setForceUse",
+                Int::class.javaPrimitiveType!!,
+                Int::class.javaPrimitiveType!!
+            ) ?: throw NoSuchMethodException("AudioSystem.setForceUse not found")
+            val config = if (enabled) FORCE_SPEAKER else FORCE_NONE
+            val res = setForceUse.invoke(null, FOR_COMMUNICATION, config)
+            lastStatus = "AudioSystem.setForceUse(FOR_COMMUNICATION, $config) -> $res"
+            lastError = ""
+            true
+        } catch (e: Throwable) {
+            val cause = e.cause ?: e
+            lastError = "${cause.javaClass.simpleName}: ${cause.message}"
+            false
+        }
     }
 
     override fun setTetheringEnabled(enabled: Boolean): Boolean {
@@ -224,6 +251,7 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
     ): Boolean {
         return try {
             stopScrcpyServer()
+            synchronized(logLock) { scrcpyLogBuf.setLength(0) }
 
             val targetJar = File(SCRCPY_TMP_JAR)
             val sourceFile = File(sourceJarPath)
@@ -236,9 +264,10 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
                 throw IllegalStateException("scrcpy-server.jar not found at $sourceJarPath")
             }
 
-            val safeSize = maxSize.coerceIn(480, 1920)
+            // 0 = native full resolution
+            val safeSize = if (maxSize <= 0) 0 else maxSize.coerceIn(360, 1920)
             val safeFps = maxFps.coerceIn(15, 60)
-            val safeBitRate = bitRate.coerceIn(500_000, 12_000_000)
+            val safeBitRate = bitRate.coerceIn(400_000, 12_000_000)
             val safeVersion = version.filter { it.isDigit() || it == '.' }.ifBlank { "3.1" }
 
             val cmd = buildString {
@@ -256,7 +285,7 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
                 append(" send_dummy_byte=true")
                 append(" send_device_meta=true")
                 append(" send_frame_meta=true")
-                append(" log_level=info")
+                append(" log_level=debug")
             }
 
             val proc = ProcessBuilder("sh", "-c", cmd)
@@ -264,15 +293,16 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
                 .start()
             scrcpyProcess = proc
 
-            // Drain stdout/stderr so process buffer never blocks
-            val startupError = StringBuilder()
             Thread {
                 runCatching {
                     BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
                         var line: String?
                         while (reader.readLine().also { line = it } != null) {
-                            if (startupError.length < 4096) {
-                                startupError.appendLine(line)
+                            synchronized(logLock) {
+                                if (scrcpyLogBuf.length > 6000) {
+                                    scrcpyLogBuf.delete(0, 2000)
+                                }
+                                scrcpyLogBuf.appendLine(line)
                             }
                         }
                     }
@@ -281,12 +311,13 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
 
             Thread.sleep(450L)
             if (!proc.isAlive) {
-                lastError = "scrcpy-server exited early: ${startupError.toString().trim()}"
+                lastError = "scrcpy-server exited early: ${getScrcpyLogs().trim()}"
                 scrcpyProcess = null
                 return false
             }
 
-            lastStatus = "scrcpy-server $safeVersion running (${safeSize}p @ ${safeFps}fps)"
+            val sizeLabel = if (safeSize == 0) "Native" else "${safeSize}p"
+            lastStatus = "scrcpy-server $safeVersion ($sizeLabel @ ${safeFps}fps)"
             lastError = ""
             true
         } catch (e: Throwable) {
@@ -303,6 +334,8 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
     }
 
     override fun isScrcpyRunning(): Boolean = scrcpyProcess?.isAlive == true
+
+    override fun getScrcpyLogs(): String = synchronized(logLock) { scrcpyLogBuf.toString() }
 
     override fun startTcpBridge(port: Int): Boolean {
         stopTcpBridge()
@@ -322,7 +355,16 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
                     } catch (_: Throwable) {
                         break
                     }
-                    Thread { handleBridgeClient(client) }.apply { isDaemon = true; start() }
+                    // Connect local abstract socket strictly in TCP accept order BEFORE accepting next TCP socket!
+                    val local = synchronized(localConnectLock) {
+                        connectScrcpyLocalSocket()
+                    }
+                    if (local == null) {
+                        runCatching { client.close() }
+                        lastError = "Could not connect to abstract socket 'scrcpy'"
+                        continue
+                    }
+                    Thread { handleBridgeClient(client, local) }.apply { isDaemon = true; start() }
                 }
             }.apply { isDaemon = true; start() }
 
@@ -335,16 +377,12 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
         }
     }
 
-    private fun handleBridgeClient(tcp: Socket) {
-        var local: LocalSocket? = null
+    private fun handleBridgeClient(tcp: Socket, local: LocalSocket) {
         activeClients.incrementAndGet()
         openSockets.add(tcp)
+        openLocalSockets.add(local)
         try {
             tcp.tcpNoDelay = true
-            local = connectScrcpyLocalSocket()
-                ?: throw IllegalStateException("Could not connect to abstract socket 'scrcpy'")
-            openLocalSockets.add(local)
-
             val tcpIn = tcp.getInputStream()
             val tcpOut = tcp.getOutputStream()
             val localIn = local.inputStream
@@ -352,6 +390,7 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
 
             val pumpUp = Thread {
                 pumpStream(tcpIn, localOut)
+                runCatching { local.shutdownOutput() }
                 runCatching { tcp.close() }
                 runCatching { local.close() }
             }.apply { isDaemon = true; start() }
@@ -364,17 +403,15 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
             lastError = "Bridge error: ${e.message}"
         } finally {
             openSockets.remove(tcp)
+            openLocalSockets.remove(local)
             runCatching { tcp.close() }
-            if (local != null) {
-                openLocalSockets.remove(local)
-                runCatching { local.close() }
-            }
+            runCatching { local.close() }
             activeClients.decrementAndGet()
         }
     }
 
     private fun connectScrcpyLocalSocket(): LocalSocket? {
-        repeat(40) {
+        repeat(45) {
             if (!bridgeRunning.get()) return null
             val candidate = LocalSocket(LocalSocket.SOCKET_STREAM)
             val ok = runCatching {
@@ -461,6 +498,9 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
         const val POWER_MODE_OFF = 0
         const val POWER_MODE_NORMAL = 2
         const val TETHERING_WIFI = 0
+        const val FOR_COMMUNICATION = 0
+        const val FORCE_NONE = 0
+        const val FORCE_SPEAKER = 1
         const val SCRCPY_TMP_JAR = "/data/local/tmp/scrcpy-server.jar"
     }
 }

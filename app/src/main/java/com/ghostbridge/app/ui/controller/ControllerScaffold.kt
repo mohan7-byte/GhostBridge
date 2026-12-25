@@ -147,7 +147,20 @@ fun ControllerScaffold(
         MirrorScreen(
             mirrorStatus = mirrorStatus,
             useExternalScrcpy = settings.useExternalScrcpy,
+            maxSize = settings.mirrorMaxSize,
+            maxFps = settings.mirrorMaxFps,
+            bitRate = settings.mirrorBitRate,
+            fillScreen = settings.mirrorFillScreen,
             onForceScreenOff = { controller.forceScreenOff() },
+            onChangeQuality = { newSize, newFps, newBit, newFill ->
+                scope.launch {
+                    app.preferences.setMirrorQuality(newSize, newFps, newBit)
+                    app.preferences.setMirrorFillScreen(newFill)
+                }
+                if (newSize != settings.mirrorMaxSize || newFps != settings.mirrorMaxFps || newBit != settings.mirrorBitRate) {
+                    controller.startMirror(newSize, newFps, newBit, settings.useExternalScrcpy)
+                }
+            },
             onCopyText = { label, text -> controller.copyTextLocal(label, text) },
             onExit = {
                 showMirrorOverlay = false
@@ -249,14 +262,22 @@ fun ControllerScaffold(
         ) {
             ActiveCallOverlay(
                 callState = callState,
-                onAction = { controller.sendCallAction(it) }
+                onAction = { controller.sendCallAction(it) },
+                onDismiss = { controller.dismissCallOverlay() }
             )
+
+            val qualityLabel = remember(settings.mirrorMaxSize, settings.mirrorMaxFps, settings.mirrorBitRate) {
+                val res = if (settings.mirrorMaxSize <= 0) "Native" else "${settings.mirrorMaxSize}p"
+                val mb = settings.mirrorBitRate / 1_000_000
+                "$res • ${settings.mirrorMaxFps}fps • ${mb}M"
+            }
 
             when (activeTab) {
                 ControllerTab.HOME -> HomeTab(
                     connState = connState,
                     telemetry = telemetry,
                     mirrorStatus = mirrorStatus,
+                    mirrorQualityLabel = qualityLabel,
                     savedHostName = settings.hostDeviceName,
                     onConnectClick = { openDevicePicker() },
                     onReconnectClick = { controller.reconnectSavedHost() },
@@ -265,7 +286,12 @@ fun ControllerScaffold(
                     onStartMirrorClick = {
                         if (connState.status == ConnectionStatus.CONNECTED) {
                             showMirrorOverlay = true
-                            controller.startMirror(settings.useExternalScrcpy)
+                            controller.startMirror(
+                                maxSize = settings.mirrorMaxSize,
+                                maxFps = settings.mirrorMaxFps,
+                                bitRate = settings.mirrorBitRate,
+                                useExternalScrcpy = settings.useExternalScrcpy
+                            )
                         } else {
                             openDevicePicker()
                         }
@@ -275,6 +301,7 @@ fun ControllerScaffold(
                     onTestScreenOff3s = { controller.testScreenOff3s() },
                     onToggleGhostGuard = { controller.setGhostGuard(it) },
                     onToggleMobileData = { controller.setMobileData(it) },
+                    onToggleHotspot = { controller.setHotspot(it) },
                     onToggleTorch = { controller.setTorch(it) },
                     onSetRingerMode = { controller.setRingerMode(it) },
                     onPushClipboard = { controller.pushClipboardFromDevice() },
@@ -341,6 +368,12 @@ fun ControllerScaffold(
             onDismiss = { showSettingsDialog = false },
             onSaveThresholds = { low, high ->
                 scope.launch { app.preferences.setBatteryThresholds(low, high) }
+            },
+            onSaveMirrorQuality = { size, fps, bit, fill ->
+                scope.launch {
+                    app.preferences.setMirrorQuality(size, fps, bit)
+                    app.preferences.setMirrorFillScreen(fill)
+                }
             },
             onToggleAutoConnect = { enabled ->
                 scope.launch { app.preferences.setAutoConnect(enabled) }
@@ -470,6 +503,7 @@ private fun ControllerSettingsDialog(
     settings: UserSettings,
     onDismiss: () -> Unit,
     onSaveThresholds: (Int, Int) -> Unit,
+    onSaveMirrorQuality: (Int, Int, Int, Boolean) -> Unit,
     onToggleAutoConnect: (Boolean) -> Unit,
     onToggleExternalScrcpy: (Boolean) -> Unit,
     onRequestPermissions: () -> Unit,
@@ -477,6 +511,7 @@ private fun ControllerSettingsDialog(
 ) {
     var low by remember(settings.lowBatteryThreshold) { mutableIntStateOf(settings.lowBatteryThreshold) }
     var high by remember(settings.highBatteryThreshold) { mutableIntStateOf(settings.highBatteryThreshold) }
+    var showQuality by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -551,6 +586,15 @@ private fun ControllerSettingsDialog(
                 }
 
                 OutlinedButton(
+                    onClick = { showQuality = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val res = if (settings.mirrorMaxSize <= 0) "Native" else "${settings.mirrorMaxSize}p"
+                    val mb = settings.mirrorBitRate / 1_000_000
+                    Text("Mirror Quality ($res • ${settings.mirrorMaxFps}fps • ${mb}M)")
+                }
+
+                OutlinedButton(
                     onClick = onRequestPermissions,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -573,4 +617,18 @@ private fun ControllerSettingsDialog(
             }
         }
     )
+
+    if (showQuality) {
+        MirrorQualityDialog(
+            initialMaxSize = settings.mirrorMaxSize,
+            initialMaxFps = settings.mirrorMaxFps,
+            initialBitRate = settings.mirrorBitRate,
+            initialFillScreen = settings.mirrorFillScreen,
+            onDismiss = { showQuality = false },
+            onApply = { size, fps, bit, fill ->
+                showQuality = false
+                onSaveMirrorQuality(size, fps, bit, fill)
+            }
+        )
+    }
 }

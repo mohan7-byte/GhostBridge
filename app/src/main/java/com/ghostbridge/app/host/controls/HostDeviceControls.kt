@@ -21,6 +21,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import com.ghostbridge.app.data.log.DiagnosticLog
 import com.ghostbridge.app.data.model.RingerMode
@@ -246,9 +247,35 @@ class HostDeviceControls(private val context: Context) {
 
     fun isScreenInteractive(): Boolean = powerManager?.isInteractive ?: true
 
+    @SuppressLint("MissingPermission")
     fun isMobileDataEnabled(): Boolean {
+        // 1. Subscription-aware TelephonyManager.isDataEnabled (accurate on dual-SIM Redmi Android 10)
+        runCatching {
+            val defaultSubId = SubscriptionManager.getDefaultDataSubscriptionId()
+            if (defaultSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID && telephonyManager != null) {
+                val subTm = telephonyManager.createForSubscriptionId(defaultSubId)
+                return subTm.isDataEnabled
+            }
+        }
+        // 2. Direct TelephonyManager.isDataEnabled
+        runCatching {
+            if (telephonyManager != null) return telephonyManager.isDataEnabled
+        }
+        // 3. Fallback across dual-SIM Settings.Global keys
         return runCatching {
-            Settings.Global.getInt(context.contentResolver, "mobile_data", 0) == 1
+            val cr = context.contentResolver
+            val defaultSubId = SubscriptionManager.getDefaultDataSubscriptionId()
+            val subKeyVal = if (defaultSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                Settings.Global.getInt(cr, "mobile_data$defaultSubId", -1)
+            } else {
+                -1
+            }
+            when {
+                subKeyVal >= 0 -> subKeyVal == 1
+                else -> Settings.Global.getInt(cr, "mobile_data", -1) == 1 ||
+                    Settings.Global.getInt(cr, "mobile_data0", 0) == 1 ||
+                    Settings.Global.getInt(cr, "mobile_data1", 0) == 1
+            }
         }.getOrDefault(false)
     }
 

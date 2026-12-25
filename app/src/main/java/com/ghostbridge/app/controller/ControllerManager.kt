@@ -175,21 +175,38 @@ class ControllerManager(
         "Launch app"
     )
 
-    // --- Quick Controls ---
-    fun setMobileData(enabled: Boolean) = sendEnvelope(
-        BridgeJson.envelope(MessageType.SET_MOBILE_DATA, BoolTogglePayload(enabled)),
-        "Mobile data"
-    )
+    // --- Quick Controls (optimistic UI updates, silent on success!) ---
+    fun setMobileData(enabled: Boolean) {
+        _telemetry.value = _telemetry.value.copy(mobileDataEnabled = enabled)
+        sendEnvelope(
+            BridgeJson.envelope(MessageType.SET_MOBILE_DATA, BoolTogglePayload(enabled)),
+            "Mobile data"
+        )
+    }
 
-    fun setTorch(enabled: Boolean) = sendEnvelope(
-        BridgeJson.envelope(MessageType.SET_TORCH, BoolTogglePayload(enabled)),
-        "Torch"
-    )
+    fun setHotspot(enabled: Boolean) {
+        _telemetry.value = _telemetry.value.copy(hotspotEnabled = enabled)
+        sendEnvelope(
+            BridgeJson.envelope(MessageType.SET_HOTSPOT, BoolTogglePayload(enabled)),
+            "Hotspot"
+        )
+    }
 
-    fun setRingerMode(mode: RingerMode) = sendEnvelope(
-        BridgeJson.envelope(MessageType.SET_RINGER_MODE, RingerPayload(mode)),
-        "Ringer mode"
-    )
+    fun setTorch(enabled: Boolean) {
+        _telemetry.value = _telemetry.value.copy(torchOn = enabled)
+        sendEnvelope(
+            BridgeJson.envelope(MessageType.SET_TORCH, BoolTogglePayload(enabled)),
+            "Torch"
+        )
+    }
+
+    fun setRingerMode(mode: RingerMode) {
+        _telemetry.value = _telemetry.value.copy(ringerMode = mode)
+        sendEnvelope(
+            BridgeJson.envelope(MessageType.SET_RINGER_MODE, RingerPayload(mode)),
+            "Ringer mode"
+        )
+    }
 
     fun pushClipboardFromDevice() {
         scope.launch {
@@ -214,8 +231,15 @@ class ControllerManager(
     }
 
     fun pullClipboardFromHost() = sendEmpty(MessageType.CLIPBOARD_PULL, "Pull clipboard")
-    fun startFindRedmi() = sendEmpty(MessageType.FIND_DEVICE_START, "Find My Redmi")
-    fun stopFindRedmi() = sendEmpty(MessageType.FIND_DEVICE_STOP, "Stop alarm")
+    fun startFindRedmi() {
+        _telemetry.value = _telemetry.value.copy(findAlarmActive = true)
+        sendEmpty(MessageType.FIND_DEVICE_START, "Find My Redmi")
+    }
+
+    fun stopFindRedmi() {
+        _telemetry.value = _telemetry.value.copy(findAlarmActive = false)
+        sendEmpty(MessageType.FIND_DEVICE_STOP, "Stop alarm")
+    }
 
     // --- Milestone 2: Calling ---
     fun searchContacts(query: String) = sendEnvelope(
@@ -233,10 +257,28 @@ class ControllerManager(
         "Dial call"
     )
 
-    fun sendCallAction(action: CallActionType) = sendEnvelope(
-        BridgeJson.envelope(MessageType.CALL_ACTION, CallActionPayload(action = action)),
-        "Call action"
-    )
+    fun sendCallAction(action: CallActionType) {
+        when (action) {
+            CallActionType.TOGGLE_MUTE -> {
+                _callState.value = _callState.value.copy(isMuted = !_callState.value.isMuted)
+            }
+            CallActionType.TOGGLE_SPEAKER -> {
+                _callState.value = _callState.value.copy(isSpeakerOn = !_callState.value.isSpeakerOn)
+            }
+            CallActionType.REJECT_OR_END -> {
+                // Keep state until Host confirms or user taps Dismiss X
+            }
+            CallActionType.ACCEPT -> Unit
+        }
+        sendEnvelope(
+            BridgeJson.envelope(MessageType.CALL_ACTION, CallActionPayload(action = action)),
+            "Call action"
+        )
+    }
+
+    fun dismissCallOverlay() {
+        _callState.value = CallStatePayload()
+    }
 
     // --- Milestone 2: Alerts ---
     fun clearAlerts() {
@@ -252,7 +294,12 @@ class ControllerManager(
     }
 
     // --- Milestone 3: Mirroring ---
-    fun startMirror(useExternalScrcpy: Boolean = latestSettings.useExternalScrcpy) {
+    fun startMirror(
+        maxSize: Int = latestSettings.mirrorMaxSize,
+        maxFps: Int = latestSettings.mirrorMaxFps,
+        bitRate: Int = latestSettings.mirrorBitRate,
+        useExternalScrcpy: Boolean = latestSettings.useExternalScrcpy
+    ) {
         _mirrorStatus.value = MirrorStatusPayload(
             phase = MirrorPhase.ENABLING_HOTSPOT,
             message = "Requesting Host Hotspot & scrcpy..."
@@ -261,9 +308,9 @@ class ControllerManager(
             BridgeJson.envelope(
                 MessageType.START_MIRROR,
                 StartMirrorPayload(
-                    maxSize = 1080,
-                    maxFps = 60,
-                    bitRate = 4_000_000,
+                    maxSize = maxSize,
+                    maxFps = maxFps,
+                    bitRate = bitRate,
                     useExternalScrcpy = useExternalScrcpy
                 )
             ),
@@ -322,11 +369,12 @@ class ControllerManager(
 
             MessageType.COMMAND_RESULT -> {
                 val res = runCatching { BridgeJson.decodePayload<CommandResultPayload>(envelope) }.getOrNull() ?: return
-                if (res.message.isNotBlank()) {
-                    _toastEvents.emit(if (res.success) res.message else "Error: ${res.message}")
-                }
-                if (!res.success) {
+                // Only show snackbar on real errors or explicit test result (no toggle spam!)
+                if (!res.success && res.message.isNotBlank()) {
+                    _toastEvents.emit("Error: ${res.message}")
                     DiagnosticLog.error(tag, "${res.action}: ${res.message}")
+                } else if (res.action == MessageType.TEST_SCREEN_OFF && res.message.isNotBlank()) {
+                    _toastEvents.emit(res.message)
                 }
             }
 

@@ -243,12 +243,20 @@ class HostForegroundService : Service() {
     private fun startTelemetryLoop() {
         telemetryLoopJob?.cancel()
         telemetryLoopJob = scope.launch {
+            var tick = 0
             while (isActive) {
                 if (btServer.isClientConnected) {
-                    pushTelemetry()
-                    MediaSessionRepository.refreshSessions()
+                    // Sync real call state frequently while a call is active (prevents stuck overlay!)
+                    if (telecom.callState.value.state != com.ghostbridge.app.data.model.CallStatus.IDLE || tick % 3 == 0) {
+                        telecom.syncCallState()
+                    }
+                    if (tick % 3 == 0) {
+                        pushTelemetry()
+                        MediaSessionRepository.refreshSessions()
+                    }
                 }
-                delay(15_000L)
+                tick++
+                delay(5_000L)
             }
         }
     }
@@ -270,13 +278,13 @@ class HostForegroundService : Service() {
 
             MessageType.SCREEN_OFF -> {
                 val (ok, msg) = app.shizukuManager.forceScreenOff()
-                sendResult(envelope.id, MessageType.SCREEN_OFF, ok, msg)
+                if (!ok) sendResult(envelope.id, MessageType.SCREEN_OFF, false, msg)
                 pushTelemetry()
             }
 
             MessageType.SCREEN_WAKE -> {
                 val (ok, msg) = app.shizukuManager.wakeDisplay()
-                sendResult(envelope.id, MessageType.SCREEN_WAKE, ok, msg)
+                if (!ok) sendResult(envelope.id, MessageType.SCREEN_WAKE, false, msg)
                 pushTelemetry()
             }
 
@@ -291,12 +299,6 @@ class HostForegroundService : Service() {
                 if (payload != null) {
                     ghostGuardEnabled = payload.enabled
                     app.preferences.setGhostTouchGuard(payload.enabled)
-                    sendResult(
-                        envelope.id,
-                        MessageType.SET_GHOST_GUARD,
-                        true,
-                        "Ghost-Touch Guard ${if (payload.enabled) "ON" else "OFF"}"
-                    )
                     pushTelemetry()
                 }
             }
@@ -305,7 +307,7 @@ class HostForegroundService : Service() {
                 val payload = runCatching { BridgeJson.decodePayload<MediaControlPayload>(envelope) }.getOrNull()
                 if (payload != null) {
                     val (ok, msg) = MediaSessionRepository.dispatch(payload.action)
-                    sendResult(envelope.id, MessageType.MEDIA_CONTROL, ok, msg)
+                    if (!ok) sendResult(envelope.id, MessageType.MEDIA_CONTROL, false, msg)
                     delay(180L)
                     MediaSessionRepository.refreshSessions()
                 }
@@ -315,7 +317,7 @@ class HostForegroundService : Service() {
                 val payload = runCatching { BridgeJson.decodePayload<MediaSeekPayload>(envelope) }.getOrNull()
                 if (payload != null) {
                     val (ok, msg) = MediaSessionRepository.seekTo(payload.positionMs)
-                    sendResult(envelope.id, MessageType.MEDIA_SEEK, ok, msg)
+                    if (!ok) sendResult(envelope.id, MessageType.MEDIA_SEEK, false, msg)
                     delay(150L)
                     MediaSessionRepository.refreshSessions()
                 }
@@ -324,9 +326,8 @@ class HostForegroundService : Service() {
             MessageType.SET_MEDIA_VOLUME -> {
                 val payload = runCatching { BridgeJson.decodePayload<VolumePayload>(envelope) }.getOrNull()
                 if (payload != null) {
-                    val next = controls.setMediaVolume(payload.volume)
+                    controls.setMediaVolume(payload.volume)
                     MediaSessionRepository.onVolumeChanged()
-                    sendResult(envelope.id, MessageType.SET_MEDIA_VOLUME, true, "Volume $next")
                     pushTelemetry()
                 }
             }
@@ -334,9 +335,8 @@ class HostForegroundService : Service() {
             MessageType.ADJUST_MEDIA_VOLUME -> {
                 val payload = runCatching { BridgeJson.decodePayload<VolumePayload>(envelope) }.getOrNull()
                 if (payload != null) {
-                    val next = controls.adjustMediaVolume(payload.delta)
+                    controls.adjustMediaVolume(payload.delta)
                     MediaSessionRepository.onVolumeChanged()
-                    sendResult(envelope.id, MessageType.ADJUST_MEDIA_VOLUME, true, "Volume $next")
                     pushTelemetry()
                 }
             }
@@ -349,7 +349,7 @@ class HostForegroundService : Service() {
                     } else {
                         launchPackageStandard(payload.packageName)
                     }
-                    sendResult(envelope.id, MessageType.LAUNCH_APP, ok, msg)
+                    if (!ok) sendResult(envelope.id, MessageType.LAUNCH_APP, false, msg)
                     delay(600L)
                     MediaSessionRepository.refreshSessions()
                 }
@@ -359,8 +359,18 @@ class HostForegroundService : Service() {
                 val payload = runCatching { BridgeJson.decodePayload<BoolTogglePayload>(envelope) }.getOrNull()
                 if (payload != null) {
                     val (ok, msg) = app.shizukuManager.setMobileData(payload.enabled)
-                    sendResult(envelope.id, MessageType.SET_MOBILE_DATA, ok, msg)
-                    delay(350L)
+                    if (!ok) sendResult(envelope.id, MessageType.SET_MOBILE_DATA, false, msg)
+                    delay(500L)
+                    pushTelemetry()
+                }
+            }
+
+            MessageType.SET_HOTSPOT -> {
+                val payload = runCatching { BridgeJson.decodePayload<BoolTogglePayload>(envelope) }.getOrNull()
+                if (payload != null) {
+                    val (ok, msg) = mirrorManager.toggleHotspot(payload.enabled)
+                    if (!ok) sendResult(envelope.id, MessageType.SET_HOTSPOT, false, msg)
+                    delay(400L)
                     pushTelemetry()
                 }
             }
@@ -369,7 +379,7 @@ class HostForegroundService : Service() {
                 val payload = runCatching { BridgeJson.decodePayload<BoolTogglePayload>(envelope) }.getOrNull()
                 if (payload != null) {
                     val (ok, msg) = controls.setTorch(payload.enabled)
-                    sendResult(envelope.id, MessageType.SET_TORCH, ok, msg)
+                    if (!ok) sendResult(envelope.id, MessageType.SET_TORCH, false, msg)
                     pushTelemetry()
                 }
             }
@@ -378,7 +388,7 @@ class HostForegroundService : Service() {
                 val payload = runCatching { BridgeJson.decodePayload<RingerPayload>(envelope) }.getOrNull()
                 if (payload != null) {
                     val (ok, msg) = controls.setRingerMode(payload.mode)
-                    sendResult(envelope.id, MessageType.SET_RINGER_MODE, ok, msg)
+                    if (!ok) sendResult(envelope.id, MessageType.SET_RINGER_MODE, false, msg)
                     pushTelemetry()
                 }
             }
@@ -404,13 +414,12 @@ class HostForegroundService : Service() {
 
             MessageType.FIND_DEVICE_START -> {
                 val (ok, msg) = controls.startFindAlarm()
-                sendResult(envelope.id, MessageType.FIND_DEVICE_START, ok, msg)
+                if (!ok) sendResult(envelope.id, MessageType.FIND_DEVICE_START, false, msg)
                 pushTelemetry()
             }
 
             MessageType.FIND_DEVICE_STOP -> {
                 controls.stopFindAlarm()
-                sendResult(envelope.id, MessageType.FIND_DEVICE_STOP, true, "Alarm stopped")
                 pushTelemetry()
             }
 
@@ -445,7 +454,7 @@ class HostForegroundService : Service() {
                 val req = runCatching { BridgeJson.decodePayload<DialPayload>(envelope) }.getOrNull()
                 if (req != null) {
                     val (ok, msg) = telecom.placeCall(req.number)
-                    sendResult(envelope.id, MessageType.DIAL_NUMBER, ok, msg)
+                    if (!ok) sendResult(envelope.id, MessageType.DIAL_NUMBER, false, msg)
                 }
             }
 
@@ -453,7 +462,7 @@ class HostForegroundService : Service() {
                 val req = runCatching { BridgeJson.decodePayload<CallActionPayload>(envelope) }.getOrNull()
                 if (req != null) {
                     val (ok, msg) = telecom.performAction(req.action)
-                    sendResult(envelope.id, MessageType.CALL_ACTION, ok, msg)
+                    if (!ok) sendResult(envelope.id, MessageType.CALL_ACTION, false, msg)
                 }
             }
 

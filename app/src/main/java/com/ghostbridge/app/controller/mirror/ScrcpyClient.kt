@@ -26,6 +26,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedInputStream
 import java.io.DataInputStream
+import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -36,6 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 data class MirrorStreamInfo(
     val connected: Boolean = false,
+    val controlConnected: Boolean = false,
     val deviceName: String = "",
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
@@ -75,12 +77,13 @@ class ScrcpyClient(
 
     private var streamJob: Job? = null
     private var outputJob: Job? = null
+    private var controlDrainJob: Job? = null
 
     @Volatile
-    private var videoWidth = 1080
+    private var videoWidth = 720
 
     @Volatile
-    private var videoHeight = 2340
+    private var videoHeight = 1560
 
     fun start(
         hostIp: String,
@@ -98,31 +101,43 @@ class ScrcpyClient(
             try {
                 // Step 1: Acquire Hotspot network if needed
                 val targetNetwork = if (hotspotMode == HotspotMode.LOCAL_ONLY && ssid.isNotBlank()) {
-                    _streamInfo.value = MirrorStreamInfo(stateLabel = "Join prompt for $ssid...")
+                    _streamInfo.value = MirrorStreamInfo(stateLabel = "Approve Wi-Fi prompt for $ssid...")
                     requestLocalOnlyNetwork(ssid, passphrase)
                 } else {
                     findWifiNetwork()
                 }
                 boundNetwork = targetNetwork
 
-                // Step 2: Connect video socket (retry while Wi-Fi associates & scrcpy initializes)
-                _streamInfo.value = MirrorStreamInfo(stateLabel = "Connecting video stream ($hostIp:$port)...")
+                // Step 2: Connect VIDEO socket first
+                _streamInfo.value = MirrorStreamInfo(stateLabel = "Connecting video ($hostIp:$port)...")
                 val vSock = connectTcpWithRetry(hostIp, port, targetNetwork, maxWaitMs = 20_000L)
-                    ?: throw IllegalStateException("Could not reach $hostIp:$port. Check Wi-Fi connection to Redmi Hotspot.")
+                    ?: throw IllegalStateException("Could not reach $hostIp:$port. Connect Wi-Fi to Redmi Hotspot.")
                 videoSocket = vSock
 
-                // Step 3: Connect control socket immediately
-                val cSock = connectTcpWithRetry(hostIp, port, boundNetwork ?: findWifiNetwork(), maxWaitMs = 6_000L)
-                controlSocket = cSock
-                controlOutput = cSock?.getOutputStream()
-
-                // Step 4: Parse scrcpy v3.1 handshake on video socket
+                // Step 3: Read dummy byte FIRST so scrcpy-server has strictly accepted video
+                // and is now waiting for the control socket!
                 val dis = DataInputStream(BufferedInputStream(vSock.getInputStream(), 64 * 1024))
                 val dummy = dis.readUnsignedByte()
                 if (dummy != 0) {
-                    DiagnosticLog.info(tag, "Unexpected dummy byte: $dummy (continuing)")
+                    DiagnosticLog.info(tag, "Unexpected dummy byte: $dummy")
                 }
 
+                // Step 4: Connect CONTROL socket strictly second
+                val cSock = connectTcpWithRetry(hostIp, port, boundNetwork ?: findWifiNetwork(), maxWaitMs = 6_000L)
+                var ctrlReady = false
+                if (cSock != null) {
+                    controlSocket = cSock
+                    controlOutput = cSock.getOutputStream()
+                    ctrlReady = true
+                    controlDrainJob = scope.launch(Dispatchers.IO) {
+                        drainControlInput(cSock.getInputStream())
+                    }
+                    DiagnosticLog.info(tag, "Control socket connected")
+                } else {
+                    DiagnosticLog.error(tag, "Control socket failed to connect — touch disabled")
+                }
+
+                // Step 5: Read device meta (64B) + codec meta (12B)
                 val nameBytes = ByteArray(64)
                 dis.readFully(nameBytes)
                 val deviceName = String(nameBytes, Charsets.UTF_8).trimEnd('\u0000').trim()
@@ -133,9 +148,9 @@ class ScrcpyClient(
                 videoWidth = initWidth.coerceAtLeast(1)
                 videoHeight = initHeight.coerceAtLeast(1)
 
-                DiagnosticLog.info(tag, "Handshake OK: $deviceName codec=0x${codecId.toString(16)} ${videoWidth}x$videoHeight")
+                DiagnosticLog.info(tag, "Handshake OK: $deviceName codec=0x${codecId.toString(16)} ${videoWidth}x$videoHeight ctrl=$ctrlReady")
 
-                // Step 5: Configure hardware H.264 MediaCodec directly onto SurfaceView
+                // Step 6: Configure hardware H.264 MediaCodec directly onto SurfaceView
                 val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 val format = MediaFormat.createVideoFormat(
                     MediaFormat.MIMETYPE_VIDEO_AVC,
@@ -150,18 +165,17 @@ class ScrcpyClient(
 
                 _streamInfo.value = MirrorStreamInfo(
                     connected = true,
+                    controlConnected = ctrlReady,
                     deviceName = deviceName,
                     videoWidth = videoWidth,
                     videoHeight = videoHeight,
                     stateLabel = "Streaming"
                 )
 
-                // Drain decoded frames directly to SurfaceView on dedicated coroutine
                 outputJob = scope.launch(Dispatchers.IO) {
                     drainOutputLoop(codec, deviceName)
                 }
 
-                // Read 12-byte scrcpy frame headers and feed MediaCodec
                 var payloadBuf = ByteArray(256 * 1024)
                 while (running.get() && isActive) {
                     val ptsAndFlags = dis.readLong()
@@ -185,6 +199,7 @@ class ScrcpyClient(
                     DiagnosticLog.error(tag, "Stream error", e)
                     _streamInfo.value = MirrorStreamInfo(
                         connected = false,
+                        controlConnected = false,
                         stateLabel = e.message ?: "Stream disconnected"
                     )
                 }
@@ -192,6 +207,22 @@ class ScrcpyClient(
                 if (running.get()) {
                     cleanupResources()
                 }
+            }
+        }
+    }
+
+    private fun drainControlInput(input: InputStream) {
+        val buf = ByteArray(4096)
+        try {
+            while (running.get()) {
+                val n = input.read(buf)
+                if (n <= 0) break
+            }
+        } catch (_: Throwable) {
+            // Normal close
+        } finally {
+            if (running.get()) {
+                _streamInfo.value = _streamInfo.value.copy(controlConnected = false)
             }
         }
     }
@@ -232,8 +263,17 @@ class ScrcpyClient(
                 outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     runCatching {
                         val f = codec.outputFormat
-                        val w = f.getInteger(MediaFormat.KEY_WIDTH)
-                        val h = f.getInteger(MediaFormat.KEY_HEIGHT)
+                        // Prefer crop rect so Qualcomm aligned strides (e.g., 1088) never distort touch mapping!
+                        val w = if (f.containsKey("crop-left") && f.containsKey("crop-right")) {
+                            f.getInteger("crop-right") - f.getInteger("crop-left") + 1
+                        } else {
+                            f.getInteger(MediaFormat.KEY_WIDTH)
+                        }
+                        val h = if (f.containsKey("crop-top") && f.containsKey("crop-bottom")) {
+                            f.getInteger("crop-bottom") - f.getInteger("crop-top") + 1
+                        } else {
+                            f.getInteger(MediaFormat.KEY_HEIGHT)
+                        }
                         if (w > 0 && h > 0) {
                             videoWidth = w
                             videoHeight = h
@@ -262,8 +302,7 @@ class ScrcpyClient(
         }
 
         val indices: List<Int> = when (actionMasked) {
-            MotionEvent.ACTION_MOVE -> (0 until event.pointerCount).toList()
-            MotionEvent.ACTION_CANCEL -> (0 until event.pointerCount).toList()
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_CANCEL -> (0 until event.pointerCount).toList()
             else -> listOf(event.actionIndex)
         }
 
@@ -277,7 +316,10 @@ class ScrcpyClient(
             val pressure = if (scAction == SC_ACTION_UP) {
                 0
             } else {
-                (event.getPressure(idx).coerceIn(0f, 1f) * 65535f).toInt().coerceIn(0, 65535)
+                // Ensure non-zero pressure on DOWN/MOVE for panels that report 0
+                val p = event.getPressure(idx)
+                val effective = if (p <= 0f) 1f else p.coerceIn(0f, 1f)
+                (effective * 65535f).toInt().coerceIn(1, 65535)
             }
 
             // scrcpy v3.1 INJECT_TOUCH_EVENT exact 32-byte big-endian layout
@@ -298,10 +340,8 @@ class ScrcpyClient(
 
     fun sendKeycode(keycode: Int) {
         if (!running.get() || controlOutput == null) return
-        val down = buildKeycodePacket(SC_ACTION_DOWN, keycode)
-        val up = buildKeycodePacket(SC_ACTION_UP, keycode)
-        sendControlBytes(down)
-        sendControlBytes(up)
+        sendControlBytes(buildKeycodePacket(SC_ACTION_DOWN, keycode))
+        sendControlBytes(buildKeycodePacket(SC_ACTION_UP, keycode))
     }
 
     private fun buildKeycodePacket(action: Int, keycode: Int): ByteArray {
@@ -309,17 +349,21 @@ class ScrcpyClient(
         buf.put(MSG_INJECT_KEYCODE)
         buf.put(action.toByte())
         buf.putInt(keycode)
-        buf.putInt(0) // repeat
-        buf.putInt(0) // metastate
+        buf.putInt(0)
+        buf.putInt(0)
         return buf.array()
     }
 
     private fun sendControlBytes(bytes: ByteArray) {
         val out = controlOutput ?: return
         controlExecutor.execute {
-            runCatching {
+            val ok = runCatching {
                 out.write(bytes)
                 out.flush()
+                true
+            }.getOrDefault(false)
+            if (!ok && running.get()) {
+                _streamInfo.value = _streamInfo.value.copy(controlConnected = false)
             }
         }
     }
@@ -344,7 +388,7 @@ class ScrcpyClient(
                 s
             }.getOrNull()
             if (sock != null) return sock
-            delay(450L)
+            delay(400L)
         }
         return null
     }
@@ -397,8 +441,10 @@ class ScrcpyClient(
         streamJob = null
         outputJob?.cancel()
         outputJob = null
+        controlDrainJob?.cancel()
+        controlDrainJob = null
         cleanupResources()
-        _streamInfo.value = MirrorStreamInfo(connected = false, stateLabel = "Stopped")
+        _streamInfo.value = MirrorStreamInfo(connected = false, controlConnected = false, stateLabel = "Stopped")
     }
 
     private fun cleanupResources() {

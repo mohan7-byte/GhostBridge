@@ -26,6 +26,10 @@ data class UserSettings(
     val highBatteryThreshold: Int = 90,
     val autoConnectEnabled: Boolean = true,
     val useExternalScrcpy: Boolean = false,
+    val mirrorMaxSize: Int = 720, // 0 = Native, 480, 640, 720, 1080
+    val mirrorMaxFps: Int = 30,  // 24, 30, 60
+    val mirrorBitRate: Int = 2_000_000, // 1M, 2M, 4M, 8M
+    val mirrorFillScreen: Boolean = false,
     val quickApps: List<QuickAppEntry> = defaultQuickApps
 ) {
     companion object {
@@ -48,6 +52,10 @@ class AppPreferences(private val context: Context) {
         val HIGH_BATTERY = intPreferencesKey("high_battery_threshold")
         val AUTO_CONNECT = booleanPreferencesKey("auto_connect_enabled")
         val EXTERNAL_SCRCPY = booleanPreferencesKey("use_external_scrcpy")
+        val MIRROR_MAX_SIZE = intPreferencesKey("mirror_max_size")
+        val MIRROR_MAX_FPS = intPreferencesKey("mirror_max_fps")
+        val MIRROR_BITRATE = intPreferencesKey("mirror_bitrate")
+        val MIRROR_FILL_SCREEN = booleanPreferencesKey("mirror_fill_screen")
         val QUICK_APPS = stringPreferencesKey("quick_apps_json")
     }
 
@@ -78,6 +86,10 @@ class AppPreferences(private val context: Context) {
             highBatteryThreshold = (prefs[Keys.HIGH_BATTERY] ?: 90).coerceIn(60, 100),
             autoConnectEnabled = prefs[Keys.AUTO_CONNECT] ?: true,
             useExternalScrcpy = prefs[Keys.EXTERNAL_SCRCPY] ?: false,
+            mirrorMaxSize = prefs[Keys.MIRROR_MAX_SIZE] ?: 720,
+            mirrorMaxFps = (prefs[Keys.MIRROR_MAX_FPS] ?: 30).coerceIn(15, 60),
+            mirrorBitRate = (prefs[Keys.MIRROR_BITRATE] ?: 2_000_000).coerceIn(500_000, 12_000_000),
+            mirrorFillScreen = prefs[Keys.MIRROR_FILL_SCREEN] ?: false,
             quickApps = quickApps
         )
     }
@@ -110,6 +122,18 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setUseExternalScrcpy(enabled: Boolean) {
         context.dataStore.edit { it[Keys.EXTERNAL_SCRCPY] = enabled }
+    }
+
+    suspend fun setMirrorQuality(maxSize: Int, maxFps: Int, bitRate: Int) {
+        context.dataStore.edit {
+            it[Keys.MIRROR_MAX_SIZE] = maxSize
+            it[Keys.MIRROR_MAX_FPS] = maxFps.coerceIn(15, 60)
+            it[Keys.MIRROR_BITRATE] = bitRate.coerceIn(500_000, 12_000_000)
+        }
+    }
+
+    suspend fun setMirrorFillScreen(fill: Boolean) {
+        context.dataStore.edit { it[Keys.MIRROR_FILL_SCREEN] = fill }
     }
 
     suspend fun addQuickApp(entry: QuickAppEntry, currentList: List<QuickAppEntry>) {

@@ -38,6 +38,16 @@ class HostMirrorManager(
 
     fun isHotspotActive(): Boolean = hotspot.isWifiApEnabled()
 
+    suspend fun toggleHotspot(enabled: Boolean): Pair<Boolean, String> {
+        return if (enabled) {
+            val res = hotspot.enableHotspot()
+            res.success to res.message
+        } else {
+            hotspot.disableHotspot()
+            true to "Hotspot turned OFF"
+        }
+    }
+
     suspend fun startMirror(config: StartMirrorPayload) {
         if (!shizukuManager.status.value.serviceBound) {
             _status.value = MirrorStatusPayload(
@@ -111,6 +121,15 @@ class HostMirrorManager(
         // Keep broken physical screen blanked immediately after scrcpy starts
         shizukuManager.forceScreenOff()
 
+        val logs = shizukuManager.getScrcpyLogs()
+        val hint = if (logs.contains("INJECT_EVENTS", ignoreCase = true) ||
+            logs.contains("SecurityException", ignoreCase = true)
+        ) {
+            "MIUI blocked touch injection — toggle USB debugging (Security settings) & reboot Redmi."
+        } else {
+            ""
+        }
+
         val (w, h) = getDisplayDimensions()
         _status.value = MirrorStatusPayload(
             phase = MirrorPhase.READY,
@@ -125,7 +144,8 @@ class HostMirrorManager(
             ssid = hs.ssid,
             passphrase = hs.passphrase,
             screenWidth = w,
-            screenHeight = h
+            screenHeight = h,
+            scrcpyLogHint = hint
         )
         DiagnosticLog.info(tag, "Mirror ready at ${hs.hostIp}:$MIRROR_PORT (mode=${hs.mode})")
         startIdleWatchdog()
@@ -153,8 +173,21 @@ class HostMirrorManager(
                 delay(2_500L)
                 val running = shizukuManager.isScrcpyRunning()
                 if (!running) {
+                    val logs = shizukuManager.getScrcpyLogs()
+                    if (logs.isNotBlank()) DiagnosticLog.error(tag, "scrcpy stopped: ${logs.takeLast(300)}")
                     stopMirror("scrcpy-server exited")
                     break
+                }
+                // Check for MIUI INJECT_EVENTS error while streaming
+                if (_status.value.scrcpyLogHint.isBlank()) {
+                    val logs = shizukuManager.getScrcpyLogs()
+                    if (logs.contains("INJECT_EVENTS", ignoreCase = true) ||
+                        logs.contains("SecurityException", ignoreCase = true)
+                    ) {
+                        val msg = "MIUI blocked touch input — enable USB debugging (Security settings) & reboot Redmi."
+                        DiagnosticLog.error(tag, msg)
+                        _status.value = _status.value.copy(scrcpyLogHint = msg)
+                    }
                 }
                 val clients = shizukuManager.getActiveBridgeClients()
                 if (clients > 0) {

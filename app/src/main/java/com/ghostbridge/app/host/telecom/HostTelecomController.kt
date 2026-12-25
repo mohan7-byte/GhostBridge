@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.CallLog
 import android.provider.ContactsContract
 import android.telecom.TelecomManager
@@ -24,6 +25,7 @@ import com.ghostbridge.app.data.model.ContactEntry
 import com.ghostbridge.app.host.shizuku.ShizukuManager
 import com.ghostbridge.app.ui.permissions.PermissionHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,62 +40,100 @@ class HostTelecomController(
     private val telephonyManager = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
     private val telecomManager = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
 
     private val _callState = MutableStateFlow(CallStatePayload())
     val callState: StateFlow<CallStatePayload> = _callState.asStateFlow()
 
     private var listenerRegistered = false
+    @Volatile
     private var lastKnownNumber = ""
+    @Volatile
     private var callStartedAtMs = 0L
+    @Volatile
+    private var desiredSpeakerOn = false
 
     @Suppress("DEPRECATION")
     private val phoneStateListener = object : PhoneStateListener() {
         override fun onCallStateChanged(state: Int, phoneNumber: String?) {
-            val cleaned = phoneNumber?.trim().orEmpty()
-            if (cleaned.isNotEmpty()) {
-                lastKnownNumber = cleaned
+            applyTelephonyState(state, phoneNumber)
+        }
+    }
+
+    private fun applyTelephonyState(state: Int, phoneNumber: String?) {
+        val cleaned = phoneNumber?.trim().orEmpty()
+        if (cleaned.isNotEmpty()) {
+            lastKnownNumber = cleaned
+        }
+        val displayNumber = if (cleaned.isNotEmpty()) cleaned else lastKnownNumber
+        val status = when (state) {
+            TelephonyManager.CALL_STATE_RINGING -> {
+                callStartedAtMs = 0L
+                desiredSpeakerOn = audioManager.isSpeakerphoneOn
+                CallStatus.RINGING
             }
-            val displayNumber = if (cleaned.isNotEmpty()) cleaned else lastKnownNumber
-            val status = when (state) {
-                TelephonyManager.CALL_STATE_RINGING -> {
-                    callStartedAtMs = 0L
-                    CallStatus.RINGING
-                }
-                TelephonyManager.CALL_STATE_OFFHOOK -> {
-                    if (callStartedAtMs == 0L) callStartedAtMs = System.currentTimeMillis()
-                    CallStatus.ACTIVE
-                }
-                else -> {
-                    callStartedAtMs = 0L
-                    lastKnownNumber = ""
-                    CallStatus.IDLE
-                }
+            TelephonyManager.CALL_STATE_OFFHOOK -> {
+                if (callStartedAtMs == 0L) callStartedAtMs = System.currentTimeMillis()
+                CallStatus.ACTIVE
             }
-            val contactName = if (status != CallStatus.IDLE && displayNumber.isNotEmpty()) {
-                resolveContactName(displayNumber)
-            } else {
-                ""
+            else -> {
+                callStartedAtMs = 0L
+                lastKnownNumber = ""
+                desiredSpeakerOn = false
+                CallStatus.IDLE
             }
-            _callState.value = CallStatePayload(
-                state = status,
-                number = if (status == CallStatus.IDLE) "" else displayNumber,
-                contactName = contactName,
-                isMuted = audioManager.isMicrophoneMute,
-                isSpeakerOn = audioManager.isSpeakerphoneOn,
-                startedAtMs = callStartedAtMs
-            )
-            DiagnosticLog.info(tag, "Call state -> $status ($displayNumber)")
+        }
+        val contactName = if (status != CallStatus.IDLE && displayNumber.isNotEmpty()) {
+            resolveContactName(displayNumber)
+        } else {
+            ""
+        }
+        _callState.value = CallStatePayload(
+            state = status,
+            number = if (status == CallStatus.IDLE) "" else displayNumber,
+            contactName = contactName,
+            isMuted = audioManager.isMicrophoneMute,
+            isSpeakerOn = if (status == CallStatus.IDLE) false else (audioManager.isSpeakerphoneOn || desiredSpeakerOn),
+            startedAtMs = callStartedAtMs
+        )
+        DiagnosticLog.info(tag, "Call state -> $status ($displayNumber)")
+    }
+
+    /**
+     * Queries live TelephonyManager.callState so the Controller overlay can never stay stuck
+     * after a dropped callback or Bluetooth reconnect.
+     */
+    @Suppress("DEPRECATION")
+    fun syncCallState() {
+        val realState = runCatching { telephonyManager?.callState }.getOrNull() ?: return
+        val expected = when (realState) {
+            TelephonyManager.CALL_STATE_RINGING -> CallStatus.RINGING
+            TelephonyManager.CALL_STATE_OFFHOOK -> CallStatus.ACTIVE
+            else -> CallStatus.IDLE
+        }
+        val current = _callState.value
+        if (expected == CallStatus.IDLE && current.state != CallStatus.IDLE) {
+            // Allow DIALING state a brief grace window while telecom launches
+            val age = System.currentTimeMillis() - callStartedAtMs
+            if (current.state == CallStatus.DIALING && age in 0..4_500L) return
+            applyTelephonyState(TelephonyManager.CALL_STATE_IDLE, "")
+        } else if (expected != CallStatus.IDLE && current.state != expected) {
+            applyTelephonyState(realState, lastKnownNumber)
         }
     }
 
     @Suppress("DEPRECATION")
     fun startListening() {
-        if (listenerRegistered) return
+        if (listenerRegistered) {
+            syncCallState()
+            return
+        }
         if (!PermissionHelper.hasPhoneStatePermission(context)) return
         mainHandler.post {
             runCatching {
                 telephonyManager?.listen(phoneStateListener, PhoneStateListener.LISTEN_CALL_STATE)
                 listenerRegistered = true
+                syncCallState()
             }.onFailure {
                 DiagnosticLog.error(tag, "Failed to listen to PhoneState", it)
             }
@@ -211,47 +251,68 @@ class HostTelecomController(
     }
 
     @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
     suspend fun placeCall(rawNumber: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val number = rawNumber.filter { it.isDigit() || it in "+*#," }
         if (number.isBlank()) return@withContext false to "Invalid phone number"
         lastKnownNumber = number
+        callStartedAtMs = System.currentTimeMillis()
+        _callState.value = CallStatePayload(
+            state = CallStatus.DIALING,
+            number = number,
+            contactName = resolveContactName(number),
+            startedAtMs = callStartedAtMs
+        )
 
-        // Primary: TelecomManager.placeCall
-        if (PermissionHelper.hasCallPhonePermission(context) && telecomManager != null) {
-            val ok = runCatching {
-                telecomManager.placeCall(Uri.fromParts("tel", number, null), Bundle())
-                true
-            }.getOrDefault(false)
-            if (ok) {
-                _callState.value = _callState.value.copy(
-                    state = CallStatus.DIALING,
-                    number = number,
-                    contactName = resolveContactName(number)
-                )
-                return@withContext true to "Dialing $number"
-            }
-        }
+        // Hold a brief partial CPU wakelock (keeps broken screen OFF!) so dialing succeeds while asleep
+        val wl = runCatching {
+            powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ghostbridge:dial")
+                ?.apply { acquire(10_000L) }
+        }.getOrNull()
 
-        // Secondary: ACTION_CALL Intent
-        if (PermissionHelper.hasCallPhonePermission(context)) {
-            val ok = runCatching {
-                val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(number)}")).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            // Strategy 1: Shizuku shell am start FIRST when screen is blank/asleep (bypasses MIUI background block)
+            if (shizukuManager.status.value.serviceBound) {
+                val out = shizukuManager.execShell("am start -a android.intent.action.CALL -d 'tel:$number'")
+                if (!out.startsWith("ERROR:") && !out.contains("Error:")) {
+                    delay(1_200L)
+                    if (runCatching { telephonyManager?.callState }.getOrNull() != TelephonyManager.CALL_STATE_IDLE) {
+                        syncCallState()
+                        return@withContext true to "Dialing $number"
+                    }
                 }
-                context.startActivity(intent)
-                true
-            }.getOrDefault(false)
-            if (ok) return@withContext true to "Calling $number"
-        }
+            }
 
-        // Fallback: Shizuku shell am start
-        if (shizukuManager.status.value.serviceBound) {
-            val out = shizukuManager.execShell("am start -a android.intent.action.CALL -d 'tel:$number'")
-            val ok = !out.startsWith("ERROR:") && !out.contains("Error:")
-            return@withContext ok to if (ok) "Dialing $number via Shizuku" else out
-        }
+            // Strategy 2: TelecomManager.placeCall
+            if (PermissionHelper.hasCallPhonePermission(context) && telecomManager != null) {
+                val ok = runCatching {
+                    telecomManager.placeCall(Uri.fromParts("tel", number, null), Bundle())
+                    true
+                }.getOrDefault(false)
+                if (ok) {
+                    delay(1_200L)
+                    syncCallState()
+                    return@withContext true to "Dialing $number"
+                }
+            }
 
-        false to "Grant CALL_PHONE permission on Host"
+            // Strategy 3: ACTION_CALL Intent
+            if (PermissionHelper.hasCallPhonePermission(context)) {
+                val ok = runCatching {
+                    val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(number)}")).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                    true
+                }.getOrDefault(false)
+                if (ok) return@withContext true to "Calling $number"
+            }
+
+            applyTelephonyState(TelephonyManager.CALL_STATE_IDLE, "")
+            false to "Grant CALL_PHONE permission or start Shizuku on Host"
+        } finally {
+            runCatching { if (wl?.isHeld == true) wl.release() }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -264,30 +325,43 @@ class HostTelecomController(
                         telecomManager.acceptRingingCall()
                         true
                     }.getOrDefault(false)
-                    if (ok) return@withContext true to "Call accepted"
+                    if (ok) {
+                        delay(300L)
+                        syncCallState()
+                        return@withContext true to "Call accepted"
+                    }
                 }
                 if (shizukuManager.status.value.serviceBound) {
                     val out = shizukuManager.execShell("input keyevent KEYCODE_HEADSETHOOK")
+                    delay(300L)
+                    syncCallState()
                     val ok = !out.startsWith("ERROR:")
-                    return@withContext ok to if (ok) "Call accepted (keyevent)" else out
+                    return@withContext ok to if (ok) "Call accepted" else out
                 }
                 false to "Grant Answer Calls permission on Host"
             }
 
             CallActionType.REJECT_OR_END -> {
+                var attempted = false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
                     PermissionHelper.hasAnswerCallsPermission(context) &&
                     telecomManager != null
                 ) {
-                    val ended = runCatching { telecomManager.endCall() }.getOrDefault(false)
-                    if (ended) return@withContext true to "Call ended"
+                    attempted = runCatching { telecomManager.endCall() }.getOrDefault(false)
                 }
-                if (shizukuManager.status.value.serviceBound) {
-                    val out = shizukuManager.execShell("input keyevent KEYCODE_ENDCALL")
-                    val ok = !out.startsWith("ERROR:")
-                    return@withContext ok to if (ok) "Call ended (keyevent)" else out
+                // Check real state quickly; if still ringing/active, force keyevent ENDCALL via Shizuku
+                delay(350L)
+                val stillActive = runCatching { telephonyManager?.callState }.getOrNull() != TelephonyManager.CALL_STATE_IDLE
+                if ((!attempted || stillActive) && shizukuManager.status.value.serviceBound) {
+                    shizukuManager.execShell("input keyevent 6") // KEYCODE_ENDCALL
+                    attempted = true
+                    delay(450L)
                 }
-                false to "Could not end call — grant Answer Calls permission"
+                syncCallState()
+                if (runCatching { telephonyManager?.callState }.getOrNull() == TelephonyManager.CALL_STATE_IDLE) {
+                    applyTelephonyState(TelephonyManager.CALL_STATE_IDLE, "")
+                }
+                attempted to if (attempted) "Call ended" else "Could not end call"
             }
 
             CallActionType.TOGGLE_MUTE -> {
@@ -298,10 +372,32 @@ class HostTelecomController(
             }
 
             CallActionType.TOGGLE_SPEAKER -> {
-                val next = !audioManager.isSpeakerphoneOn
-                runCatching { audioManager.isSpeakerphoneOn = next }
-                _callState.value = _callState.value.copy(isSpeakerOn = audioManager.isSpeakerphoneOn)
-                true to "Speaker ${if (audioManager.isSpeakerphoneOn) "ON" else "OFF"}"
+                val currentOn = audioManager.isSpeakerphoneOn || desiredSpeakerOn
+                val next = !currentOn
+                desiredSpeakerOn = next
+
+                // 1. Standard AudioManager toggle (ensure MODE_IN_CALL isn't blocking)
+                runCatching {
+                    if (audioManager.mode == AudioManager.MODE_NORMAL) {
+                        audioManager.mode = AudioManager.MODE_IN_CALL
+                    }
+                    audioManager.isSpeakerphoneOn = next
+                }
+
+                delay(150L)
+                var actual = audioManager.isSpeakerphoneOn
+
+                // 2. MIUI / Android 10 fallback via Shizuku AudioSystem.setForceUse(FOR_COMMUNICATION, FORCE_SPEAKER/NONE)
+                if (actual != next && shizukuManager.status.value.serviceBound) {
+                    shizukuManager.setSpeakerphoneForce(next)
+                    runCatching { audioManager.isSpeakerphoneOn = next }
+                    delay(120L)
+                    actual = audioManager.isSpeakerphoneOn
+                }
+
+                // 3. Final fallback: remember desired toggle state if MIUI hides getter
+                _callState.value = _callState.value.copy(isSpeakerOn = actual || desiredSpeakerOn)
+                true to "Speaker ${if (next) "ON" else "OFF"}"
             }
         }
     }

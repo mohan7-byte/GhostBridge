@@ -356,4 +356,20 @@ class ShizukuManager {
     suspend fun getActiveBridgeClients(): Int = withContext(Dispatchers.IO) {
         runCatching { userService?.activeBridgeClients ?: 0 }.getOrDefault(0)
     }
+
+    suspend fun getScrcpyLogs(): String = withContext(Dispatchers.IO) {
+        runCatching { userService?.scrcpyLogs.orEmpty() }.getOrDefault("")
+    }
+
+    suspend fun setSpeakerphoneForce(enabled: Boolean): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val svc = userService ?: return@withContext (false to "Shizuku UserService not bound")
+        runCatching {
+            val ok = svc.setSpeakerphoneForce(enabled)
+            val msg = if (ok) svc.displayPowerStatus else svc.lastError
+            if (!ok) DiagnosticLog.error(tag, "setSpeakerphoneForce failed: $msg")
+            ok to msg
+        }.getOrElse {
+            false to (it.message ?: "Remote exception")
+        }
+    }
 }

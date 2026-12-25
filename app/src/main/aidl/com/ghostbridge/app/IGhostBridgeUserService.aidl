@@ -15,5 +15,7 @@ interface IGhostBridgeUserService {
     boolean startTcpBridge(int port) = 12;
     void stopTcpBridge() = 13;
     int getActiveBridgeClients() = 14;
+    String getScrcpyLogs() = 15;
+    boolean setSpeakerphoneForce(boolean enabled) = 16;
     void destroy() = 16777114;
 }

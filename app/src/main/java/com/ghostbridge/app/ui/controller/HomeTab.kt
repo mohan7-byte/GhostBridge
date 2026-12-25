@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -78,6 +79,7 @@ fun HomeTab(
     connState: ConnectionState,
     telemetry: HostTelemetry,
     mirrorStatus: MirrorStatusPayload,
+    mirrorQualityLabel: String,
     savedHostName: String?,
     onConnectClick: () -> Unit,
     onReconnectClick: () -> Unit,
@@ -89,6 +91,7 @@ fun HomeTab(
     onTestScreenOff3s: () -> Unit,
     onToggleGhostGuard: (Boolean) -> Unit,
     onToggleMobileData: (Boolean) -> Unit,
+    onToggleHotspot: (Boolean) -> Unit,
     onToggleTorch: (Boolean) -> Unit,
     onSetRingerMode: (RingerMode) -> Unit,
     onPushClipboard: () -> Unit,
@@ -244,7 +247,7 @@ fun HomeTab(
                             MirrorPhase.STARTING_SCRCPY -> "Starting scrcpy-server v3.1..."
                             MirrorPhase.READY -> "Ready at ${mirrorStatus.hostIp}:${mirrorStatus.port}"
                             MirrorPhase.ERROR -> "Last error: ${mirrorStatus.message}"
-                            else -> "Tap to auto-start Hotspot + H.264 stream (auto-off on exit)"
+                            else -> "Fullscreen • $mirrorQualityLabel • Auto Hotspot"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = GhostColors.TextSecondary
@@ -356,12 +359,21 @@ fun HomeTab(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     QuickToggleTile(
-                        title = "Mobile Data",
+                        title = "Data",
                         value = if (telemetry.mobileDataEnabled) "ON" else "OFF",
                         active = telemetry.mobileDataEnabled,
                         icon = Icons.Rounded.DataUsage,
                         enabled = isConnected,
                         onClick = { onToggleMobileData(!telemetry.mobileDataEnabled) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    QuickToggleTile(
+                        title = "Hotspot",
+                        value = if (telemetry.hotspotEnabled) "ON" else "OFF",
+                        active = telemetry.hotspotEnabled,
+                        icon = Icons.Rounded.WifiTethering,
+                        enabled = isConnected,
+                        onClick = { onToggleHotspot(!telemetry.hotspotEnabled) },
                         modifier = Modifier.weight(1f)
                     )
                     QuickToggleTile(
@@ -516,24 +528,25 @@ private fun QuickToggleTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val activeColor = GhostColors.Secondary
     Card(
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (active) GhostColors.Primary.copy(alpha = 0.18f) else GhostColors.SurfaceVariant
+            containerColor = if (active) activeColor.copy(alpha = 0.20f) else GhostColors.SurfaceVariant
         ),
         border = BorderStroke(
             1.dp,
-            if (active) GhostColors.Primary.copy(alpha = 0.55f) else GhostColors.Border.copy(alpha = 0.6f)
+            if (active) activeColor.copy(alpha = 0.65f) else GhostColors.Border.copy(alpha = 0.6f)
         ),
         modifier = modifier
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (active) GhostColors.Primary else GhostColors.TextSecondary,
+                tint = if (active) activeColor else GhostColors.TextSecondary,
                 modifier = Modifier.size(22.dp)
             )
             Spacer(Modifier.height(8.dp))
@@ -546,7 +559,8 @@ private fun QuickToggleTile(
             Text(
                 text = value,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (active) GhostColors.Primary else GhostColors.TextSecondary
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                color = if (active) activeColor else GhostColors.TextSecondary
             )
         }
     }
