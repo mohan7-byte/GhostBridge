@@ -94,9 +94,15 @@ fun ControllerScaffold(
     val connState by controller.connectionState.collectAsState()
     val telemetry by controller.telemetry.collectAsState()
     val mediaState by controller.mediaState.collectAsState()
+    val callState by controller.callState.collectAsState()
+    val contacts by controller.contacts.collectAsState()
+    val callLog by controller.callLog.collectAsState()
+    val alerts by controller.alerts.collectAsState()
+    val mirrorStatus by controller.mirrorStatus.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var activeTab by rememberSaveable { mutableStateOf(ControllerTab.HOME) }
+    var showMirrorOverlay by remember { mutableStateOf(false) }
     var showDevicePicker by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var pairedDevices by remember { mutableStateOf<List<BluetoothDeviceInfo>>(emptyList()) }
@@ -135,6 +141,20 @@ fun ControllerScaffold(
         }
         pairedDevices = controller.getPairedDevices()
         showDevicePicker = true
+    }
+
+    if (showMirrorOverlay) {
+        MirrorScreen(
+            mirrorStatus = mirrorStatus,
+            useExternalScrcpy = settings.useExternalScrcpy,
+            onForceScreenOff = { controller.forceScreenOff() },
+            onCopyText = { label, text -> controller.copyTextLocal(label, text) },
+            onExit = {
+                showMirrorOverlay = false
+                controller.stopMirror()
+            }
+        )
+        return
     }
 
     Scaffold(
@@ -227,17 +247,28 @@ fun ControllerScaffold(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            ActiveCallOverlay(
+                callState = callState,
+                onAction = { controller.sendCallAction(it) }
+            )
+
             when (activeTab) {
                 ControllerTab.HOME -> HomeTab(
                     connState = connState,
                     telemetry = telemetry,
+                    mirrorStatus = mirrorStatus,
                     savedHostName = settings.hostDeviceName,
                     onConnectClick = { openDevicePicker() },
                     onReconnectClick = { controller.reconnectSavedHost() },
                     onDisconnectClick = { controller.disconnect() },
                     onRefreshClick = { controller.requestTelemetry() },
                     onStartMirrorClick = {
-                        controller.notifyComingSoon("Hybrid Hotspot + Scrcpy mirroring arrives in Milestone 3")
+                        if (connState.status == ConnectionStatus.CONNECTED) {
+                            showMirrorOverlay = true
+                            controller.startMirror(settings.useExternalScrcpy)
+                        } else {
+                            openDevicePicker()
+                        }
                     },
                     onForceScreenOff = { controller.forceScreenOff() },
                     onWakeDisplay = { controller.wakeDisplay() },
@@ -268,8 +299,20 @@ fun ControllerScaffold(
                     }
                 )
 
-                ControllerTab.CALLS -> CallsPlaceholderTab()
-                ControllerTab.ALERTS -> AlertsPlaceholderTab()
+                ControllerTab.CALLS -> CallsTab(
+                    isConnected = connState.status == ConnectionStatus.CONNECTED,
+                    contacts = contacts,
+                    callLog = callLog,
+                    onSearchContacts = { controller.searchContacts(it) },
+                    onLoadCallLog = { controller.loadCallLog() },
+                    onDial = { controller.dialNumber(it) }
+                )
+
+                ControllerTab.ALERTS -> AlertsTab(
+                    alerts = alerts,
+                    onCopyOtp = { controller.copyTextLocal("OTP", it) },
+                    onClearAll = { controller.clearAlerts() }
+                )
             }
         }
     }
@@ -466,7 +509,7 @@ private fun ControllerSettingsDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("External Scrcpy Client", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "Used in Milestone 3 mirroring mode",
+                            "Switch to external scrcpy app instead of built-in viewer",
                             style = MaterialTheme.typography.bodySmall,
                             color = GhostColors.TextSecondary
                         )

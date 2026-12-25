@@ -5,13 +5,24 @@ import android.content.ClipboardManager
 import android.content.Context
 import com.ghostbridge.app.data.bluetooth.ControllerBluetoothClient
 import com.ghostbridge.app.data.log.DiagnosticLog
+import com.ghostbridge.app.data.model.AlertEventPayload
 import com.ghostbridge.app.data.model.BluetoothDeviceInfo
 import com.ghostbridge.app.data.model.BoolTogglePayload
 import com.ghostbridge.app.data.model.BridgeEnvelope
 import com.ghostbridge.app.data.model.BridgeJson
+import com.ghostbridge.app.data.model.CallActionPayload
+import com.ghostbridge.app.data.model.CallActionType
+import com.ghostbridge.app.data.model.CallLogEntry
+import com.ghostbridge.app.data.model.CallLogQueryPayload
+import com.ghostbridge.app.data.model.CallLogResultPayload
+import com.ghostbridge.app.data.model.CallStatePayload
 import com.ghostbridge.app.data.model.ClipboardPayload
 import com.ghostbridge.app.data.model.CommandResultPayload
 import com.ghostbridge.app.data.model.ConnectionState
+import com.ghostbridge.app.data.model.ContactEntry
+import com.ghostbridge.app.data.model.ContactsQueryPayload
+import com.ghostbridge.app.data.model.ContactsResultPayload
+import com.ghostbridge.app.data.model.DialPayload
 import com.ghostbridge.app.data.model.HostTelemetry
 import com.ghostbridge.app.data.model.LaunchAppPayload
 import com.ghostbridge.app.data.model.MediaAction
@@ -19,8 +30,11 @@ import com.ghostbridge.app.data.model.MediaControlPayload
 import com.ghostbridge.app.data.model.MediaSeekPayload
 import com.ghostbridge.app.data.model.MediaState
 import com.ghostbridge.app.data.model.MessageType
+import com.ghostbridge.app.data.model.MirrorPhase
+import com.ghostbridge.app.data.model.MirrorStatusPayload
 import com.ghostbridge.app.data.model.RingerMode
 import com.ghostbridge.app.data.model.RingerPayload
+import com.ghostbridge.app.data.model.StartMirrorPayload
 import com.ghostbridge.app.data.model.VolumePayload
 import com.ghostbridge.app.data.prefs.AppPreferences
 import com.ghostbridge.app.data.prefs.UserSettings
@@ -33,6 +47,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -44,6 +59,7 @@ class ControllerManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val btClient = ControllerBluetoothClient(context, scope)
     private val batteryAlerts = BatteryAlertNotifier(context)
+    private val alertNotifier = AlertNotifier(context)
 
     val connectionState: StateFlow<ConnectionState> = btClient.connectionState
 
@@ -52,6 +68,23 @@ class ControllerManager(
 
     private val _mediaState = MutableStateFlow(MediaState())
     val mediaState: StateFlow<MediaState> = _mediaState.asStateFlow()
+
+    // Milestone 2: Calling & Alerts
+    private val _callState = MutableStateFlow(CallStatePayload())
+    val callState: StateFlow<CallStatePayload> = _callState.asStateFlow()
+
+    private val _contacts = MutableStateFlow<List<ContactEntry>>(emptyList())
+    val contacts: StateFlow<List<ContactEntry>> = _contacts.asStateFlow()
+
+    private val _callLog = MutableStateFlow<List<CallLogEntry>>(emptyList())
+    val callLog: StateFlow<List<CallLogEntry>> = _callLog.asStateFlow()
+
+    private val _alerts = MutableStateFlow<List<AlertEventPayload>>(emptyList())
+    val alerts: StateFlow<List<AlertEventPayload>> = _alerts.asStateFlow()
+
+    // Milestone 3: Mirroring
+    private val _mirrorStatus = MutableStateFlow(MirrorStatusPayload())
+    val mirrorStatus: StateFlow<MirrorStatusPayload> = _mirrorStatus.asStateFlow()
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
@@ -98,12 +131,10 @@ class ControllerManager(
         btClient.disconnect()
     }
 
+    // --- Screen & Telemetry ---
     fun requestTelemetry() = sendEmpty(MessageType.REQUEST_TELEMETRY, "Refresh status")
-
     fun forceScreenOff() = sendEmpty(MessageType.SCREEN_OFF, "Force Screen Off")
-
     fun wakeDisplay() = sendEmpty(MessageType.SCREEN_WAKE, "Wake Display")
-
     fun testScreenOff3s() = sendEmpty(MessageType.TEST_SCREEN_OFF, "Test Screen Off (3s)")
 
     fun setGhostGuard(enabled: Boolean) {
@@ -114,19 +145,16 @@ class ControllerManager(
         )
     }
 
-    fun sendMediaControl(action: MediaAction) {
-        sendEnvelope(
-            BridgeJson.envelope(MessageType.MEDIA_CONTROL, MediaControlPayload(action)),
-            "Media control"
-        )
-    }
+    // --- Media ---
+    fun sendMediaControl(action: MediaAction) = sendEnvelope(
+        BridgeJson.envelope(MessageType.MEDIA_CONTROL, MediaControlPayload(action)),
+        "Media control"
+    )
 
-    fun seekMedia(positionMs: Long) {
-        sendEnvelope(
-            BridgeJson.envelope(MessageType.MEDIA_SEEK, MediaSeekPayload(positionMs)),
-            "Media seek"
-        )
-    }
+    fun seekMedia(positionMs: Long) = sendEnvelope(
+        BridgeJson.envelope(MessageType.MEDIA_SEEK, MediaSeekPayload(positionMs)),
+        "Media seek"
+    )
 
     fun setMediaVolume(volume: Int) {
         _mediaState.value = _mediaState.value.copy(volume = volume)
@@ -137,40 +165,31 @@ class ControllerManager(
         )
     }
 
-    fun adjustMediaVolume(delta: Int) {
-        sendEnvelope(
-            BridgeJson.envelope(MessageType.ADJUST_MEDIA_VOLUME, VolumePayload(delta = delta)),
-            "Volume"
-        )
-    }
+    fun adjustMediaVolume(delta: Int) = sendEnvelope(
+        BridgeJson.envelope(MessageType.ADJUST_MEDIA_VOLUME, VolumePayload(delta = delta)),
+        "Volume"
+    )
 
-    fun launchApp(packageName: String) {
-        sendEnvelope(
-            BridgeJson.envelope(MessageType.LAUNCH_APP, LaunchAppPayload(packageName)),
-            "Launch app"
-        )
-    }
+    fun launchApp(packageName: String) = sendEnvelope(
+        BridgeJson.envelope(MessageType.LAUNCH_APP, LaunchAppPayload(packageName)),
+        "Launch app"
+    )
 
-    fun setMobileData(enabled: Boolean) {
-        sendEnvelope(
-            BridgeJson.envelope(MessageType.SET_MOBILE_DATA, BoolTogglePayload(enabled)),
-            "Mobile data"
-        )
-    }
+    // --- Quick Controls ---
+    fun setMobileData(enabled: Boolean) = sendEnvelope(
+        BridgeJson.envelope(MessageType.SET_MOBILE_DATA, BoolTogglePayload(enabled)),
+        "Mobile data"
+    )
 
-    fun setTorch(enabled: Boolean) {
-        sendEnvelope(
-            BridgeJson.envelope(MessageType.SET_TORCH, BoolTogglePayload(enabled)),
-            "Torch"
-        )
-    }
+    fun setTorch(enabled: Boolean) = sendEnvelope(
+        BridgeJson.envelope(MessageType.SET_TORCH, BoolTogglePayload(enabled)),
+        "Torch"
+    )
 
-    fun setRingerMode(mode: RingerMode) {
-        sendEnvelope(
-            BridgeJson.envelope(MessageType.SET_RINGER_MODE, RingerPayload(mode)),
-            "Ringer mode"
-        )
-    }
+    fun setRingerMode(mode: RingerMode) = sendEnvelope(
+        BridgeJson.envelope(MessageType.SET_RINGER_MODE, RingerPayload(mode)),
+        "Ringer mode"
+    )
 
     fun pushClipboardFromDevice() {
         scope.launch {
@@ -195,13 +214,66 @@ class ControllerManager(
     }
 
     fun pullClipboardFromHost() = sendEmpty(MessageType.CLIPBOARD_PULL, "Pull clipboard")
-
     fun startFindRedmi() = sendEmpty(MessageType.FIND_DEVICE_START, "Find My Redmi")
-
     fun stopFindRedmi() = sendEmpty(MessageType.FIND_DEVICE_STOP, "Stop alarm")
 
-    fun notifyComingSoon(feature: String) {
-        _toastEvents.tryEmit(feature)
+    // --- Milestone 2: Calling ---
+    fun searchContacts(query: String) = sendEnvelope(
+        BridgeJson.envelope(MessageType.GET_CONTACTS, ContactsQueryPayload(query = query, limit = 40)),
+        "Contacts search"
+    )
+
+    fun loadCallLog() = sendEnvelope(
+        BridgeJson.envelope(MessageType.GET_CALL_LOG, CallLogQueryPayload(limit = 30)),
+        "Recent calls"
+    )
+
+    fun dialNumber(number: String) = sendEnvelope(
+        BridgeJson.envelope(MessageType.DIAL_NUMBER, DialPayload(number = number)),
+        "Dial call"
+    )
+
+    fun sendCallAction(action: CallActionType) = sendEnvelope(
+        BridgeJson.envelope(MessageType.CALL_ACTION, CallActionPayload(action = action)),
+        "Call action"
+    )
+
+    // --- Milestone 2: Alerts ---
+    fun clearAlerts() {
+        _alerts.value = emptyList()
+    }
+
+    fun copyTextLocal(label: String, text: String) {
+        scope.launch(Dispatchers.Main) {
+            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cb.setPrimaryClip(ClipData.newPlainText(label, text))
+            _toastEvents.emit("Copied: $text")
+        }
+    }
+
+    // --- Milestone 3: Mirroring ---
+    fun startMirror(useExternalScrcpy: Boolean = latestSettings.useExternalScrcpy) {
+        _mirrorStatus.value = MirrorStatusPayload(
+            phase = MirrorPhase.ENABLING_HOTSPOT,
+            message = "Requesting Host Hotspot & scrcpy..."
+        )
+        sendEnvelope(
+            BridgeJson.envelope(
+                MessageType.START_MIRROR,
+                StartMirrorPayload(
+                    maxSize = 1080,
+                    maxFps = 60,
+                    bitRate = 4_000_000,
+                    useExternalScrcpy = useExternalScrcpy
+                )
+            ),
+            "Start Mirror"
+        )
+    }
+
+    fun stopMirror() {
+        sendEmpty(MessageType.STOP_MIRROR, "Stop Mirror")
+        _mirrorStatus.value = MirrorStatusPayload(phase = MirrorPhase.IDLE, message = "Mirror stopped")
     }
 
     private fun sendEmpty(type: String, label: String) {
@@ -220,8 +292,7 @@ class ControllerManager(
     private suspend fun handleIncoming(envelope: BridgeEnvelope) {
         when (envelope.type) {
             MessageType.TELEMETRY -> {
-                val t = runCatching { BridgeJson.decodePayload<HostTelemetry>(envelope) }.getOrNull()
-                    ?: return
+                val t = runCatching { BridgeJson.decodePayload<HostTelemetry>(envelope) }.getOrNull() ?: return
                 _telemetry.value = t
                 batteryAlerts.evaluate(
                     batteryPercent = t.batteryPercent,
@@ -232,14 +303,12 @@ class ControllerManager(
             }
 
             MessageType.MEDIA_STATE -> {
-                val m = runCatching { BridgeJson.decodePayload<MediaState>(envelope) }.getOrNull()
-                    ?: return
+                val m = runCatching { BridgeJson.decodePayload<MediaState>(envelope) }.getOrNull() ?: return
                 _mediaState.value = m
             }
 
             MessageType.CLIPBOARD_DATA -> {
-                val payload = runCatching { BridgeJson.decodePayload<ClipboardPayload>(envelope) }.getOrNull()
-                    ?: return
+                val payload = runCatching { BridgeJson.decodePayload<ClipboardPayload>(envelope) }.getOrNull() ?: return
                 if (payload.text.isEmpty()) {
                     _toastEvents.emit("Host clipboard is empty")
                 } else {
@@ -252,13 +321,41 @@ class ControllerManager(
             }
 
             MessageType.COMMAND_RESULT -> {
-                val res = runCatching { BridgeJson.decodePayload<CommandResultPayload>(envelope) }.getOrNull()
-                    ?: return
+                val res = runCatching { BridgeJson.decodePayload<CommandResultPayload>(envelope) }.getOrNull() ?: return
                 if (res.message.isNotBlank()) {
                     _toastEvents.emit(if (res.success) res.message else "Error: ${res.message}")
                 }
                 if (!res.success) {
                     DiagnosticLog.error(tag, "${res.action}: ${res.message}")
+                }
+            }
+
+            MessageType.CONTACTS_RESULT -> {
+                val res = runCatching { BridgeJson.decodePayload<ContactsResultPayload>(envelope) }.getOrNull() ?: return
+                _contacts.value = res.contacts
+            }
+
+            MessageType.CALL_LOG_RESULT -> {
+                val res = runCatching { BridgeJson.decodePayload<CallLogResultPayload>(envelope) }.getOrNull() ?: return
+                _callLog.value = res.entries
+            }
+
+            MessageType.CALL_STATE -> {
+                val state = runCatching { BridgeJson.decodePayload<CallStatePayload>(envelope) }.getOrNull() ?: return
+                _callState.value = state
+            }
+
+            MessageType.ALERT_EVENT -> {
+                val event = runCatching { BridgeJson.decodePayload<AlertEventPayload>(envelope) }.getOrNull() ?: return
+                _alerts.update { current -> (listOf(event) + current).take(100) }
+                alertNotifier.showAlert(event)
+            }
+
+            MessageType.MIRROR_STATUS -> {
+                val ms = runCatching { BridgeJson.decodePayload<MirrorStatusPayload>(envelope) }.getOrNull() ?: return
+                _mirrorStatus.value = ms
+                if (ms.phase == MirrorPhase.ERROR && ms.message.isNotBlank()) {
+                    _toastEvents.emit("Mirror error: ${ms.message}")
                 }
             }
         }

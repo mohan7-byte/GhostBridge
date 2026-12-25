@@ -78,11 +78,17 @@ object MessageType {
     const val FIND_DEVICE_START = "FIND_DEVICE_START"
     const val FIND_DEVICE_STOP = "FIND_DEVICE_STOP"
 
-    // Reserved for Milestone 2 (Calling & OTP/Notifications)
+    // Milestone 2 (Calling & OTP/Notifications)
+    const val GET_CONTACTS = "GET_CONTACTS"
+    const val CONTACTS_RESULT = "CONTACTS_RESULT"
+    const val GET_CALL_LOG = "GET_CALL_LOG"
+    const val CALL_LOG_RESULT = "CALL_LOG_RESULT"
+    const val DIAL_NUMBER = "DIAL_NUMBER"
+    const val CALL_ACTION = "CALL_ACTION"
     const val CALL_STATE = "CALL_STATE"
     const val ALERT_EVENT = "ALERT_EVENT"
 
-    // Reserved for Milestone 3 (Hotspot + Scrcpy Mirroring)
+    // Milestone 3 (Hotspot + Scrcpy Mirroring)
     const val START_MIRROR = "START_MIRROR"
     const val STOP_MIRROR = "STOP_MIRROR"
     const val MIRROR_STATUS = "MIRROR_STATUS"
@@ -190,4 +196,150 @@ data class CommandResultPayload(
 data class QuickAppEntry(
     val label: String,
     val packageName: String
+)
+
+// --- Milestone 2: Calling ---
+
+@Serializable
+enum class CallStatus {
+    IDLE,
+    RINGING,
+    DIALING,
+    ACTIVE
+}
+
+@Serializable
+enum class CallActionType {
+    ACCEPT,
+    REJECT_OR_END,
+    TOGGLE_MUTE,
+    TOGGLE_SPEAKER
+}
+
+@Serializable
+enum class CallLogType {
+    INCOMING,
+    OUTGOING,
+    MISSED,
+    REJECTED
+}
+
+@Serializable
+data class ContactEntry(
+    val name: String,
+    val number: String
+)
+
+@Serializable
+data class ContactsQueryPayload(
+    val query: String = "",
+    val limit: Int = 40
+)
+
+@Serializable
+data class ContactsResultPayload(
+    val query: String = "",
+    val contacts: List<ContactEntry> = emptyList()
+)
+
+@Serializable
+data class CallLogEntry(
+    val name: String = "",
+    val number: String,
+    val type: CallLogType = CallLogType.INCOMING,
+    val timestampMs: Long = 0L,
+    val durationSec: Long = 0L
+)
+
+@Serializable
+data class CallLogQueryPayload(
+    val limit: Int = 30
+)
+
+@Serializable
+data class CallLogResultPayload(
+    val entries: List<CallLogEntry> = emptyList()
+)
+
+@Serializable
+data class DialPayload(
+    val number: String
+)
+
+@Serializable
+data class CallActionPayload(
+    val action: CallActionType
+)
+
+@Serializable
+data class CallStatePayload(
+    val state: CallStatus = CallStatus.IDLE,
+    val number: String = "",
+    val contactName: String = "",
+    val isMuted: Boolean = false,
+    val isSpeakerOn: Boolean = false,
+    val startedAtMs: Long = 0L
+)
+
+// --- Milestone 2: SMS, Notifications & OTP ---
+
+@Serializable
+enum class AlertSourceType {
+    SMS,
+    NOTIFICATION
+}
+
+@Serializable
+data class AlertEventPayload(
+    val id: String,
+    val sourceType: AlertSourceType,
+    val appName: String = "",
+    val packageName: String = "",
+    val sender: String = "",
+    val title: String = "",
+    val body: String = "",
+    val otpCode: String? = null,
+    val timestampMs: Long = 0L
+)
+
+// --- Milestone 3: Hotspot + Scrcpy Mirroring ---
+
+@Serializable
+enum class MirrorPhase {
+    IDLE,
+    ENABLING_HOTSPOT,
+    STARTING_SCRCPY,
+    READY,
+    CONNECTING_STREAM,
+    STREAMING,
+    STOPPING,
+    ERROR
+}
+
+@Serializable
+enum class HotspotMode {
+    NONE,
+    REGULAR,
+    LOCAL_ONLY
+}
+
+@Serializable
+data class StartMirrorPayload(
+    val maxSize: Int = 1080,
+    val maxFps: Int = 60,
+    val bitRate: Int = 4_000_000,
+    val useExternalScrcpy: Boolean = false
+)
+
+@Serializable
+data class MirrorStatusPayload(
+    val phase: MirrorPhase = MirrorPhase.IDLE,
+    val message: String = "",
+    val hostIp: String = "",
+    val port: Int = 27183,
+    val hotspotMode: HotspotMode = HotspotMode.NONE,
+    val ssid: String = "",
+    val passphrase: String = "",
+    val screenWidth: Int = 0,
+    val screenHeight: Int = 0
 )

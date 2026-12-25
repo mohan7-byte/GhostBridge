@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build:
-    name: Assemble Debug APK
+    name: Build Optimized APK
     runs-on: ubuntu-latest
 
     steps:
@@ -42,10 +42,11 @@ jobs:
             "https://github.com/Genymobile/scrcpy/releases/download/${SCRCPY_VERSION}/scrcpy-server-${SCRCPY_VERSION}"
           ls -lh app/src/main/assets/scrcpy-server.jar
 
-      - name: Build debug APK
+      - name: Build optimized release APK (R8 shrunk, debug-signed)
         run: |
           set -o pipefail
-          gradle assembleDebug --no-daemon 2>&1 | tee gradle-build.log
+          gradle assembleRelease --no-daemon 2>&1 | tee gradle-build.log
+          ls -lh app/build/outputs/apk/release/app-release.apk
 
       - name: Emit failure summary annotations
         if: failure()
@@ -57,7 +58,7 @@ jobs:
           lines = [l.rstrip() for l in txt.splitlines() if l.strip()]
           hits = []
           for i, l in enumerate(lines):
-              if any(k in l for k in ("FAILURE:", "* What went wrong:", "e: file://", "e: ", "ERROR:", "Execution failed for task", "Exception:", "Could not ", "AAPT:", "Unresolved reference")):
+              if any(k in l for k in ("FAILURE:", "* What went wrong:", "e: file://", "e: ", "ERROR:", "Execution failed for task", "Exception:", "Could not ", "AAPT:", "Unresolved reference", "Missing class")):
                   chunk = " | ".join(lines[i:min(i+4, len(lines))])
                   hits.append(chunk)
           if not hits:
@@ -68,10 +69,10 @@ jobs:
           PY
           fi
 
-      - name: Upload app-debug.apk artifact
+      - name: Upload app-release.apk artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GhostBridge-app-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: GhostBridge-APK
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30

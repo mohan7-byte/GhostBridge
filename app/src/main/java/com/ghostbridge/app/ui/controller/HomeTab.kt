@@ -67,6 +67,8 @@ import androidx.compose.ui.unit.dp
 import com.ghostbridge.app.data.model.ConnectionState
 import com.ghostbridge.app.data.model.ConnectionStatus
 import com.ghostbridge.app.data.model.HostTelemetry
+import com.ghostbridge.app.data.model.MirrorPhase
+import com.ghostbridge.app.data.model.MirrorStatusPayload
 import com.ghostbridge.app.data.model.RingerMode
 import com.ghostbridge.app.ui.theme.GhostColors
 
@@ -75,6 +77,7 @@ import com.ghostbridge.app.ui.theme.GhostColors
 fun HomeTab(
     connState: ConnectionState,
     telemetry: HostTelemetry,
+    mirrorStatus: MirrorStatusPayload,
     savedHostName: String?,
     onConnectClick: () -> Unit,
     onReconnectClick: () -> Unit,
@@ -236,7 +239,13 @@ fun HomeTab(
                         color = GhostColors.TextPrimary
                     )
                     Text(
-                        "On-demand Hotspot + scrcpy-server v3.1 (Milestone 3)",
+                        text = when (mirrorStatus.phase) {
+                            MirrorPhase.ENABLING_HOTSPOT -> "Enabling Hotspot..."
+                            MirrorPhase.STARTING_SCRCPY -> "Starting scrcpy-server v3.1..."
+                            MirrorPhase.READY -> "Ready at ${mirrorStatus.hostIp}:${mirrorStatus.port}"
+                            MirrorPhase.ERROR -> "Last error: ${mirrorStatus.message}"
+                            else -> "Tap to auto-start Hotspot + H.264 stream (auto-off on exit)"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = GhostColors.TextSecondary
                     )

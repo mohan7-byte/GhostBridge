@@ -294,4 +294,66 @@ class ShizukuManager {
         runCatching { svc.execShell(command) }
             .getOrElse { "ERROR: ${it.message}" }
     }
+
+    suspend fun setTetheringEnabled(enabled: Boolean): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val svc = userService ?: return@withContext (false to "Shizuku UserService not bound")
+        runCatching {
+            val ok = svc.setTetheringEnabled(enabled)
+            val msg = if (ok) {
+                "Tethering ${if (enabled) "ON" else "OFF"}"
+            } else {
+                svc.lastError.ifBlank { "Tethering call rejected" }
+            }
+            if (ok) DiagnosticLog.info(tag, msg) else DiagnosticLog.error(tag, msg)
+            ok to msg
+        }.getOrElse {
+            false to (it.message ?: "Remote exception during tethering")
+        }
+    }
+
+    suspend fun startScrcpyServer(
+        sourceJarPath: String,
+        version: String,
+        maxSize: Int,
+        maxFps: Int,
+        bitRate: Int
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val svc = userService ?: return@withContext (false to "Shizuku UserService not bound")
+        runCatching {
+            val ok = svc.startScrcpyServer(sourceJarPath, version, maxSize, maxFps, bitRate)
+            val msg = if (ok) svc.displayPowerStatus else svc.lastError.ifBlank { "scrcpy-server failed" }
+            if (ok) DiagnosticLog.info(tag, msg) else DiagnosticLog.error(tag, msg)
+            ok to msg
+        }.getOrElse {
+            false to (it.message ?: "Remote exception starting scrcpy")
+        }
+    }
+
+    suspend fun stopScrcpyServer() = withContext(Dispatchers.IO) {
+        runCatching { userService?.stopScrcpyServer() }
+    }
+
+    suspend fun isScrcpyRunning(): Boolean = withContext(Dispatchers.IO) {
+        runCatching { userService?.isScrcpyRunning == true }.getOrDefault(false)
+    }
+
+    suspend fun startTcpBridge(port: Int): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val svc = userService ?: return@withContext (false to "Shizuku UserService not bound")
+        runCatching {
+            val ok = svc.startTcpBridge(port)
+            val msg = if (ok) "TCP bridge listening on :$port" else svc.lastError.ifBlank { "Bridge failed" }
+            if (ok) DiagnosticLog.info(tag, msg) else DiagnosticLog.error(tag, msg)
+            ok to msg
+        }.getOrElse {
+            false to (it.message ?: "Remote exception starting TCP bridge")
+        }
+    }
+
+    suspend fun stopTcpBridge() = withContext(Dispatchers.IO) {
+        runCatching { userService?.stopTcpBridge() }
+    }
+
+    suspend fun getActiveBridgeClients(): Int = withContext(Dispatchers.IO) {
+        runCatching { userService?.activeBridgeClients ?: 0 }.getOrDefault(0)
+    }
 }

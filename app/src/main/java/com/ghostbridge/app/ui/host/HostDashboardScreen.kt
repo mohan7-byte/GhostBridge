@@ -152,6 +152,12 @@ fun HostDashboardScreen(
     val batteryOptIgnored = remember(refreshTick) {
         PermissionHelper.isIgnoringBatteryOptimizations(context)
     }
+    val phonePermsOk = remember(refreshTick) {
+        PermissionHelper.hasPhonePermissions(context)
+    }
+    val smsPermsOk = remember(refreshTick) {
+        PermissionHelper.hasSmsPermissions(context)
+    }
 
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
@@ -423,6 +429,24 @@ fun HostDashboardScreen(
                         onAction = {
                             runCatching { context.startActivity(PermissionHelper.ignoreBatteryOptimizationIntent(context)) }
                         }
+                    )
+                    HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.5f))
+
+                    ChecklistRow(
+                        title = "Phone, Contacts & Call Log",
+                        subtitle = if (phonePermsOk) "Granted (Remote Dialer ready)" else "Needed for Contacts, Recent Calls & Call Control",
+                        ok = phonePermsOk,
+                        actionLabel = "Grant",
+                        onAction = { permLauncher.launch(PermissionHelper.requiredPhonePermissions()) }
+                    )
+                    HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.5f))
+
+                    ChecklistRow(
+                        title = "SMS & OTP Capture",
+                        subtitle = if (smsPermsOk) "Granted (Instant OTP forwarding ready)" else "Needed to forward incoming SMS & OTP codes",
+                        ok = smsPermsOk,
+                        actionLabel = "Grant",
+                        onAction = { permLauncher.launch(PermissionHelper.requiredSmsPermissions()) }
                     )
                 }
             }

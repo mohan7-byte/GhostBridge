@@ -5,4 +5,6 @@
     <string name="host_channel_desc">Keeps GhostBridge Bluetooth server active on the Host device.</string>
     <string name="battery_alert_channel_name">Redmi Battery Alerts</string>
     <string name="battery_alert_channel_desc">High-priority warnings when Host battery is low or nearly full.</string>
+    <string name="mirrored_alert_channel_name">Mirrored Alerts &amp; OTP</string>
+    <string name="mirrored_alert_channel_desc">SMS, OTP codes, and notifications mirrored from your Host phone.</string>
 </resources>

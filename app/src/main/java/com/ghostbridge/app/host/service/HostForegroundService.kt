@@ -22,10 +22,16 @@ import com.ghostbridge.app.data.log.DiagnosticLog
 import com.ghostbridge.app.data.model.BoolTogglePayload
 import com.ghostbridge.app.data.model.BridgeEnvelope
 import com.ghostbridge.app.data.model.BridgeJson
+import com.ghostbridge.app.data.model.CallActionPayload
+import com.ghostbridge.app.data.model.CallLogQueryPayload
+import com.ghostbridge.app.data.model.CallLogResultPayload
 import com.ghostbridge.app.data.model.ClipboardPayload
 import com.ghostbridge.app.data.model.CommandResultPayload
 import com.ghostbridge.app.data.model.ConnectionState
 import com.ghostbridge.app.data.model.ConnectionStatus
+import com.ghostbridge.app.data.model.ContactsQueryPayload
+import com.ghostbridge.app.data.model.ContactsResultPayload
+import com.ghostbridge.app.data.model.DialPayload
 import com.ghostbridge.app.data.model.HostTelemetry
 import com.ghostbridge.app.data.model.LaunchAppPayload
 import com.ghostbridge.app.data.model.MediaControlPayload
@@ -33,9 +39,13 @@ import com.ghostbridge.app.data.model.MediaSeekPayload
 import com.ghostbridge.app.data.model.MessageType
 import com.ghostbridge.app.data.model.PingPayload
 import com.ghostbridge.app.data.model.RingerPayload
+import com.ghostbridge.app.data.model.StartMirrorPayload
 import com.ghostbridge.app.data.model.VolumePayload
+import com.ghostbridge.app.host.alerts.HostAlertBus
 import com.ghostbridge.app.host.controls.HostDeviceControls
 import com.ghostbridge.app.host.media.MediaSessionRepository
+import com.ghostbridge.app.host.mirror.HostMirrorManager
+import com.ghostbridge.app.host.telecom.HostTelecomController
 import com.ghostbridge.app.ui.permissions.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +68,8 @@ class HostForegroundService : Service() {
     private lateinit var app: GhostBridgeApp
     private lateinit var btServer: HostBluetoothServer
     private lateinit var controls: HostDeviceControls
+    private lateinit var telecom: HostTelecomController
+    private lateinit var mirrorManager: HostMirrorManager
 
     private var telemetryLoopJob: Job? = null
     private var receiversRegistered = false
@@ -102,6 +114,8 @@ class HostForegroundService : Service() {
         app = application as GhostBridgeApp
         btServer = HostBluetoothServer(applicationContext, scope)
         controls = HostDeviceControls(applicationContext)
+        telecom = HostTelecomController(applicationContext, app.shizukuManager)
+        mirrorManager = HostMirrorManager(applicationContext, scope, app.shizukuManager)
 
         createNotificationChannel()
         startForegroundCompat(buildNotification("Starting GhostBridge Host..."))
@@ -111,6 +125,7 @@ class HostForegroundService : Service() {
 
         app.shizukuManager.initialize()
         MediaSessionRepository.start(applicationContext)
+        telecom.startListening()
         controls.registerListeners(
             onTorchChanged = { scope.launch { pushTelemetry() } },
             onAlarmChanged = { scope.launch { pushTelemetry() } }
@@ -124,7 +139,6 @@ class HostForegroundService : Service() {
             }
         }
 
-        // Mirror BT state into service notification & UI state
         scope.launch {
             btServer.connectionState.collect { state ->
                 _connectionState.value = state
@@ -139,18 +153,18 @@ class HostForegroundService : Service() {
                 if (state.status == ConnectionStatus.CONNECTED) {
                     pushTelemetry()
                     pushMediaState()
+                    btServer.send(BridgeJson.envelope(MessageType.CALL_STATE, telecom.callState.value))
+                    btServer.send(BridgeJson.envelope(MessageType.MIRROR_STATUS, mirrorManager.status.value))
                 }
             }
         }
 
-        // Forward Shizuku status changes
         scope.launch {
             app.shizukuManager.status.collect {
                 pushTelemetry()
             }
         }
 
-        // Forward media updates when connected
         scope.launch {
             MediaSessionRepository.mediaState.collect { media ->
                 if (btServer.isClientConnected) {
@@ -159,7 +173,31 @@ class HostForegroundService : Service() {
             }
         }
 
-        // Handle incoming Controller commands
+        scope.launch {
+            telecom.callState.collect { call ->
+                if (btServer.isClientConnected) {
+                    btServer.send(BridgeJson.envelope(MessageType.CALL_STATE, call))
+                }
+            }
+        }
+
+        scope.launch {
+            HostAlertBus.events.collect { alert ->
+                if (btServer.isClientConnected) {
+                    btServer.send(BridgeJson.envelope(MessageType.ALERT_EVENT, alert))
+                }
+            }
+        }
+
+        scope.launch {
+            mirrorManager.status.collect { ms ->
+                if (btServer.isClientConnected) {
+                    btServer.send(BridgeJson.envelope(MessageType.MIRROR_STATUS, ms))
+                }
+                pushTelemetry()
+            }
+        }
+
         scope.launch {
             btServer.incoming.collect { envelope ->
                 handleIncoming(envelope)
@@ -178,6 +216,7 @@ class HostForegroundService : Service() {
         app.shizukuManager.refreshState()
         app.shizukuManager.bindServiceIfNeeded()
         MediaSessionRepository.start(applicationContext)
+        telecom.startListening()
         btServer.start()
         return START_STICKY
     }
@@ -188,8 +227,13 @@ class HostForegroundService : Service() {
         _isRunning.value = false
         telemetryLoopJob?.cancel()
         unregisterSystemReceivers()
+        telecom.stopListening()
         controls.unregisterListeners()
         btServer.stop()
+        val mm = mirrorManager
+        CoroutineScope(Dispatchers.IO).launch {
+            mm.stopMirror("Host service stopped")
+        }
         _connectionState.value = ConnectionState(ConnectionStatus.IDLE, detail = "Stopped")
         DiagnosticLog.info(tag, "HostForegroundService stopped")
         scope.cancel()
@@ -220,6 +264,8 @@ class HostForegroundService : Service() {
             MessageType.REQUEST_TELEMETRY -> {
                 pushTelemetry()
                 pushMediaState()
+                btServer.send(BridgeJson.envelope(MessageType.CALL_STATE, telecom.callState.value))
+                btServer.send(BridgeJson.envelope(MessageType.MIRROR_STATUS, mirrorManager.status.value))
             }
 
             MessageType.SCREEN_OFF -> {
@@ -245,7 +291,6 @@ class HostForegroundService : Service() {
                 if (payload != null) {
                     ghostGuardEnabled = payload.enabled
                     app.preferences.setGhostTouchGuard(payload.enabled)
-                    DiagnosticLog.info(tag, "Ghost-Touch Guard set to ${payload.enabled}")
                     sendResult(
                         envelope.id,
                         MessageType.SET_GHOST_GUARD,
@@ -369,6 +414,64 @@ class HostForegroundService : Service() {
                 pushTelemetry()
             }
 
+            // --- Milestone 2: Calling ---
+            MessageType.GET_CONTACTS -> {
+                val req = runCatching { BridgeJson.decodePayload<ContactsQueryPayload>(envelope) }.getOrNull()
+                    ?: ContactsQueryPayload()
+                val contacts = telecom.searchContacts(req.query, req.limit)
+                btServer.send(
+                    BridgeJson.envelope(
+                        MessageType.CONTACTS_RESULT,
+                        ContactsResultPayload(query = req.query, contacts = contacts),
+                        id = envelope.id
+                    )
+                )
+            }
+
+            MessageType.GET_CALL_LOG -> {
+                val req = runCatching { BridgeJson.decodePayload<CallLogQueryPayload>(envelope) }.getOrNull()
+                    ?: CallLogQueryPayload()
+                val entries = telecom.getRecentCallLog(req.limit)
+                btServer.send(
+                    BridgeJson.envelope(
+                        MessageType.CALL_LOG_RESULT,
+                        CallLogResultPayload(entries = entries),
+                        id = envelope.id
+                    )
+                )
+            }
+
+            MessageType.DIAL_NUMBER -> {
+                val req = runCatching { BridgeJson.decodePayload<DialPayload>(envelope) }.getOrNull()
+                if (req != null) {
+                    val (ok, msg) = telecom.placeCall(req.number)
+                    sendResult(envelope.id, MessageType.DIAL_NUMBER, ok, msg)
+                }
+            }
+
+            MessageType.CALL_ACTION -> {
+                val req = runCatching { BridgeJson.decodePayload<CallActionPayload>(envelope) }.getOrNull()
+                if (req != null) {
+                    val (ok, msg) = telecom.performAction(req.action)
+                    sendResult(envelope.id, MessageType.CALL_ACTION, ok, msg)
+                }
+            }
+
+            // --- Milestone 3: Hotspot + Scrcpy Mirroring ---
+            MessageType.START_MIRROR -> {
+                val req = runCatching { BridgeJson.decodePayload<StartMirrorPayload>(envelope) }.getOrNull()
+                    ?: StartMirrorPayload()
+                scope.launch(Dispatchers.IO) {
+                    mirrorManager.startMirror(req)
+                }
+            }
+
+            MessageType.STOP_MIRROR -> {
+                scope.launch(Dispatchers.IO) {
+                    mirrorManager.stopMirror("Stopped by Controller")
+                }
+            }
+
             else -> {
                 DiagnosticLog.info(tag, "Ignored unsupported message type: ${envelope.type}")
             }
@@ -407,7 +510,7 @@ class HostForegroundService : Service() {
             signalLevel = signalLevel,
             networkType = networkType,
             mobileDataEnabled = controls.isMobileDataEnabled(),
-            hotspotEnabled = controls.isHotspotEnabled(),
+            hotspotEnabled = controls.isHotspotEnabled() || mirrorManager.isHotspotActive(),
             shizukuAvailable = shizuku.binderAlive,
             shizukuAuthorized = shizuku.permissionGranted,
             shizukuBound = shizuku.serviceBound,

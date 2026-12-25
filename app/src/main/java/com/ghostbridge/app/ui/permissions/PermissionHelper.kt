@@ -27,16 +27,27 @@ object PermissionHelper {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             perms.add(Manifest.permission.POST_NOTIFICATIONS)
+            perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
         }
         return perms.toTypedArray()
     }
 
+    fun requiredPhonePermissions(): Array<String> = arrayOf(
+        Manifest.permission.READ_PHONE_STATE,
+        Manifest.permission.CALL_PHONE,
+        Manifest.permission.ANSWER_PHONE_CALLS,
+        Manifest.permission.READ_CONTACTS,
+        Manifest.permission.READ_CALL_LOG
+    )
+
+    fun requiredSmsPermissions(): Array<String> = arrayOf(
+        Manifest.permission.RECEIVE_SMS,
+        Manifest.permission.READ_SMS
+    )
+
     fun hasBluetoothConnectPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.BLUETOOTH_CONNECT
-            ) == PackageManager.PERMISSION_GRANTED
+            isGranted(context, Manifest.permission.BLUETOOTH_CONNECT)
         } else {
             true
         }
@@ -44,32 +55,46 @@ object PermissionHelper {
 
     fun hasBluetoothScanPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.BLUETOOTH_SCAN
-            ) == PackageManager.PERMISSION_GRANTED
+            isGranted(context, Manifest.permission.BLUETOOTH_SCAN)
         } else {
             true
         }
     }
 
-    fun hasLocationPermission(context: Context): Boolean {
-        return ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-    }
+    fun hasLocationPermission(context: Context): Boolean =
+        isGranted(context, Manifest.permission.ACCESS_FINE_LOCATION)
 
     fun hasPostNotificationsPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
+            isGranted(context, Manifest.permission.POST_NOTIFICATIONS)
         } else {
             true
         }
     }
+
+    fun hasPhonePermissions(context: Context): Boolean =
+        requiredPhonePermissions().all { isGranted(context, it) }
+
+    fun hasSmsPermissions(context: Context): Boolean =
+        requiredSmsPermissions().all { isGranted(context, it) }
+
+    fun hasCallPhonePermission(context: Context): Boolean =
+        isGranted(context, Manifest.permission.CALL_PHONE)
+
+    fun hasAnswerCallsPermission(context: Context): Boolean =
+        isGranted(context, Manifest.permission.ANSWER_PHONE_CALLS)
+
+    fun hasContactsPermission(context: Context): Boolean =
+        isGranted(context, Manifest.permission.READ_CONTACTS)
+
+    fun hasCallLogPermission(context: Context): Boolean =
+        isGranted(context, Manifest.permission.READ_CALL_LOG)
+
+    fun hasPhoneStatePermission(context: Context): Boolean =
+        isGranted(context, Manifest.permission.READ_PHONE_STATE)
+
+    private fun isGranted(context: Context, permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     fun isNotificationListenerEnabled(context: Context): Boolean {
         val flat = Settings.Secure.getString(
@@ -127,6 +152,4 @@ object PermissionHelper {
             appDetailsIntent(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
-
-    fun developerOptionsIntent(): Intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
 }

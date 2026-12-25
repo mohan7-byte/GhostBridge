@@ -8,5 +8,12 @@ interface IGhostBridgeUserService {
     boolean launchPackage(String packageName) = 5;
     boolean setMobileDataEnabled(boolean enabled) = 6;
     String getLastError() = 7;
+    boolean setTetheringEnabled(boolean enabled) = 8;
+    boolean startScrcpyServer(String sourceJarPath, String version, int maxSize, int maxFps, int bitRate) = 9;
+    void stopScrcpyServer() = 10;
+    boolean isScrcpyRunning() = 11;
+    boolean startTcpBridge(int port) = 12;
+    void stopTcpBridge() = 13;
+    int getActiveBridgeClients() = 14;
     void destroy() = 16777114;
 }
