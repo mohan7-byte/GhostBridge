@@ -12,7 +12,10 @@
 -keep class com.ghostbridge.app.host.service.** { *; }
 -keep class com.ghostbridge.app.host.alerts.** { *; }
 -keep class com.ghostbridge.app.host.media.GhostBridgeNotificationListener { *; }
+-keep class com.ghostbridge.app.host.telecom.GhostBridgeInCallService { *; }
 -keep class com.ghostbridge.app.controller.OtpActionReceiver { *; }
+-keep class com.ghostbridge.app.controller.MirroredNotifActionReceiver { *; }
+-keep class com.ghostbridge.app.controller.MediaNotifActionReceiver { *; }
 
 # Keep kotlinx.serialization models & generated serializers
 -keepattributes *Annotation*, InnerClasses

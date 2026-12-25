@@ -98,6 +98,7 @@ fun ControllerScaffold(
     val contacts by controller.contacts.collectAsState()
     val callLog by controller.callLog.collectAsState()
     val alerts by controller.alerts.collectAsState()
+    val smsInbox by controller.smsInbox.collectAsState()
     val mirrorStatus by controller.mirrorStatus.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -301,8 +302,10 @@ fun ControllerScaffold(
                     onTestScreenOff3s = { controller.testScreenOff3s() },
                     onToggleGhostGuard = { controller.setGhostGuard(it) },
                     onToggleMobileData = { controller.setMobileData(it) },
+                    onToggleWifi = { controller.setWifi(it) },
                     onToggleHotspot = { controller.setHotspot(it) },
                     onToggleTorch = { controller.setTorch(it) },
+                    onRestartShizuku = { controller.restartShizuku(settings.localAdbPort) },
                     onSetRingerMode = { controller.setRingerMode(it) },
                     onPushClipboard = { controller.pushClipboardFromDevice() },
                     onPullClipboard = { controller.pullClipboardFromHost() },
@@ -313,11 +316,15 @@ fun ControllerScaffold(
                 ControllerTab.MUSIC -> MusicTab(
                     mediaState = mediaState,
                     quickApps = settings.quickApps,
+                    autoPlayOnLaunch = settings.autoPlayOnLaunch,
+                    onToggleAutoPlay = { enabled ->
+                        scope.launch { app.preferences.setAutoPlayOnLaunch(enabled) }
+                    },
                     onMediaAction = { controller.sendMediaControl(it) },
                     onSeek = { controller.seekMedia(it) },
                     onSetVolume = { controller.setMediaVolume(it) },
                     onAdjustVolume = { controller.adjustMediaVolume(it) },
-                    onLaunchApp = { controller.launchApp(it) },
+                    onLaunchApp = { controller.launchApp(it, settings.autoPlayOnLaunch) },
                     onAddQuickApp = { entry ->
                         scope.launch { app.preferences.addQuickApp(entry, settings.quickApps) }
                     },
@@ -336,8 +343,12 @@ fun ControllerScaffold(
                 )
 
                 ControllerTab.ALERTS -> AlertsTab(
+                    isConnected = connState.status == ConnectionStatus.CONNECTED,
                     alerts = alerts,
+                    smsInbox = smsInbox,
+                    onLoadSmsInbox = { controller.loadSmsInbox(it) },
                     onCopyOtp = { controller.copyTextLocal("OTP", it) },
+                    onTriggerAction = { key, idx -> controller.triggerRemoteNotificationAction(key, idx) },
                     onClearAll = { controller.clearAlerts() }
                 )
             }

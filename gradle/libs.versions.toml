@@ -10,6 +10,7 @@ serializationJson = "1.7.3"
 datastore = "1.1.1"
 shizuku = "13.1.5"
 annotation = "1.8.2"
+mediaCompat = "1.7.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -30,6 +31,7 @@ kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serializationJson" }
 shizuku-api = { group = "dev.rikka.shizuku", name = "api", version.ref = "shizuku" }
 shizuku-provider = { group = "dev.rikka.shizuku", name = "provider", version.ref = "shizuku" }
+androidx-media = { group = "androidx.media", name = "media", version.ref = "mediaCompat" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

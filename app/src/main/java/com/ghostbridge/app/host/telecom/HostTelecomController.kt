@@ -61,6 +61,17 @@ class HostTelecomController(
     }
 
     private fun applyTelephonyState(state: Int, phoneNumber: String?) {
+        // When InCallService is bound & active, let it be the authoritative state source
+        if (GhostBridgeInCallService.instance != null && GhostBridgeInCallService.inCallState.value.state != CallStatus.IDLE) {
+            val inc = GhostBridgeInCallService.inCallState.value
+            val resolved = if (inc.contactName.isBlank() && inc.number.isNotBlank()) {
+                inc.copy(contactName = resolveContactName(inc.number))
+            } else {
+                inc
+            }
+            _callState.value = resolved
+            return
+        }
         val cleaned = phoneNumber?.trim().orEmpty()
         if (cleaned.isNotEmpty()) {
             lastKnownNumber = cleaned
@@ -105,6 +116,17 @@ class HostTelecomController(
      */
     @Suppress("DEPRECATION")
     fun syncCallState() {
+        val incSvc = GhostBridgeInCallService.instance
+        if (incSvc != null) {
+            val inc = GhostBridgeInCallService.inCallState.value
+            val resolved = if (inc.state != CallStatus.IDLE && inc.contactName.isBlank() && inc.number.isNotBlank()) {
+                inc.copy(contactName = resolveContactName(inc.number))
+            } else {
+                inc
+            }
+            _callState.value = resolved
+            return
+        }
         val realState = runCatching { telephonyManager?.callState }.getOrNull() ?: return
         val expected = when (realState) {
             TelephonyManager.CALL_STATE_RINGING -> CallStatus.RINGING
@@ -318,6 +340,22 @@ class HostTelecomController(
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
     suspend fun performAction(action: CallActionType): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        // Primary path: native InCallService (100% MIUI-proof Speakerphone, Mute, Accept, Reject/End!)
+        val inc = GhostBridgeInCallService.instance
+        if (inc != null) {
+            val ok = when (action) {
+                CallActionType.ACCEPT -> inc.answerActiveCall()
+                CallActionType.REJECT_OR_END -> inc.rejectOrDisconnect()
+                CallActionType.TOGGLE_MUTE -> inc.toggleMute()
+                CallActionType.TOGGLE_SPEAKER -> inc.toggleSpeaker()
+            }
+            if (ok) {
+                delay(120L)
+                syncCallState()
+                return@withContext true to "OK"
+            }
+        }
+
         when (action) {
             CallActionType.ACCEPT -> {
                 if (PermissionHelper.hasAnswerCallsPermission(context) && telecomManager != null) {
@@ -376,7 +414,6 @@ class HostTelecomController(
                 val next = !currentOn
                 desiredSpeakerOn = next
 
-                // 1. Standard AudioManager toggle (ensure MODE_IN_CALL isn't blocking)
                 runCatching {
                     if (audioManager.mode == AudioManager.MODE_NORMAL) {
                         audioManager.mode = AudioManager.MODE_IN_CALL
@@ -387,7 +424,6 @@ class HostTelecomController(
                 delay(150L)
                 var actual = audioManager.isSpeakerphoneOn
 
-                // 2. MIUI / Android 10 fallback via Shizuku AudioSystem.setForceUse(FOR_COMMUNICATION, FORCE_SPEAKER/NONE)
                 if (actual != next && shizukuManager.status.value.serviceBound) {
                     shizukuManager.setSpeakerphoneForce(next)
                     runCatching { audioManager.isSpeakerphoneOn = next }
@@ -395,9 +431,12 @@ class HostTelecomController(
                     actual = audioManager.isSpeakerphoneOn
                 }
 
-                // 3. Final fallback: remember desired toggle state if MIUI hides getter
                 _callState.value = _callState.value.copy(isSpeakerOn = actual || desiredSpeakerOn)
-                true to "Speaker ${if (next) "ON" else "OFF"}"
+                if (actual != next) {
+                    false to "Set GhostBridge as Default Phone App on Redmi for reliable Speakerphone"
+                } else {
+                    true to "Speaker ${if (next) "ON" else "OFF"}"
+                }
             }
         }
     }

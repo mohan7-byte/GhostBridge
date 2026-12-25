@@ -42,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,6 +71,8 @@ import kotlin.math.roundToInt
 fun MusicTab(
     mediaState: MediaState,
     quickApps: List<QuickAppEntry>,
+    autoPlayOnLaunch: Boolean,
+    onToggleAutoPlay: (Boolean) -> Unit,
     onMediaAction: (MediaAction) -> Unit,
     onSeek: (Long) -> Unit,
     onSetVolume: (Int) -> Unit,
@@ -333,9 +336,21 @@ fun MusicTab(
                             color = GhostColors.TextPrimary
                         )
                         Text(
-                            "Tap to launch even with screen off • Long-press to remove",
+                            "Tap to launch • Long-press to remove",
                             style = MaterialTheme.typography.labelSmall,
                             color = GhostColors.TextSecondary
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Auto-Play",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GhostColors.TextSecondary
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Switch(
+                            checked = autoPlayOnLaunch,
+                            onCheckedChange = onToggleAutoPlay
                         )
                     }
                 }

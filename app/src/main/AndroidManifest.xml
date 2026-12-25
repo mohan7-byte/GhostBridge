@@ -84,6 +84,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="tel" />
+            </intent-filter>
         </activity>
 
         <!-- Persistent Bluetooth Host Foreground Service -->
@@ -140,6 +149,31 @@
             android:name=".controller.OtpActionReceiver"
             android:enabled="true"
             android:exported="false" />
+
+        <!-- Mirrored Notification Actions / Direct Reply / Dismiss Sync (Controller) -->
+        <receiver
+            android:name=".controller.MirroredNotifActionReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <!-- Samsung Shade Media Notification Actions (Controller) -->
+        <receiver
+            android:name=".controller.MediaNotifActionReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <!-- Optional Default Phone App InCallService (Redmi Host ONLY for 100% native Speakerphone & Call Control) -->
+        <service
+            android:name=".host.telecom.GhostBridgeInCallService"
+            android:exported="true"
+            android:permission="android.permission.BIND_INCALL_SERVICE">
+            <meta-data
+                android:name="android.telecom.IN_CALL_SERVICE_UI"
+                android:value="true" />
+            <intent-filter>
+                <action android:name="android.telecom.InCallService" />
+            </intent-filter>
+        </service>
 
     </application>
 

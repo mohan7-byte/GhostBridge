@@ -26,14 +26,21 @@ import com.ghostbridge.app.data.model.DialPayload
 import com.ghostbridge.app.data.model.HostTelemetry
 import com.ghostbridge.app.data.model.LaunchAppPayload
 import com.ghostbridge.app.data.model.MediaAction
+import com.ghostbridge.app.data.model.MediaArtPayload
 import com.ghostbridge.app.data.model.MediaControlPayload
 import com.ghostbridge.app.data.model.MediaSeekPayload
 import com.ghostbridge.app.data.model.MediaState
 import com.ghostbridge.app.data.model.MessageType
 import com.ghostbridge.app.data.model.MirrorPhase
 import com.ghostbridge.app.data.model.MirrorStatusPayload
+import com.ghostbridge.app.data.model.NotificationActionPayload
+import com.ghostbridge.app.data.model.NotificationDismissPayload
+import com.ghostbridge.app.data.model.RestartShizukuPayload
 import com.ghostbridge.app.data.model.RingerMode
 import com.ghostbridge.app.data.model.RingerPayload
+import com.ghostbridge.app.data.model.SmsInboxResultPayload
+import com.ghostbridge.app.data.model.SmsMessageEntry
+import com.ghostbridge.app.data.model.SmsQueryPayload
 import com.ghostbridge.app.data.model.StartMirrorPayload
 import com.ghostbridge.app.data.model.VolumePayload
 import com.ghostbridge.app.data.prefs.AppPreferences
@@ -60,6 +67,7 @@ class ControllerManager(
     private val btClient = ControllerBluetoothClient(context, scope)
     private val batteryAlerts = BatteryAlertNotifier(context)
     private val alertNotifier = AlertNotifier(context)
+    private val mediaNotifier = MediaNotificationController(context)
 
     val connectionState: StateFlow<ConnectionState> = btClient.connectionState
 
@@ -81,6 +89,9 @@ class ControllerManager(
 
     private val _alerts = MutableStateFlow<List<AlertEventPayload>>(emptyList())
     val alerts: StateFlow<List<AlertEventPayload>> = _alerts.asStateFlow()
+
+    private val _smsInbox = MutableStateFlow<List<SmsMessageEntry>>(emptyList())
+    val smsInbox: StateFlow<List<SmsMessageEntry>> = _smsInbox.asStateFlow()
 
     // Milestone 3: Mirroring
     private val _mirrorStatus = MutableStateFlow(MirrorStatusPayload())
@@ -128,6 +139,7 @@ class ControllerManager(
     }
 
     fun disconnect() {
+        mediaNotifier.cancel()
         btClient.disconnect()
     }
 
@@ -170,8 +182,8 @@ class ControllerManager(
         "Volume"
     )
 
-    fun launchApp(packageName: String) = sendEnvelope(
-        BridgeJson.envelope(MessageType.LAUNCH_APP, LaunchAppPayload(packageName)),
+    fun launchApp(packageName: String, autoPlay: Boolean = latestSettings.autoPlayOnLaunch) = sendEnvelope(
+        BridgeJson.envelope(MessageType.LAUNCH_APP, LaunchAppPayload(packageName, autoPlay)),
         "Launch app"
     )
 
@@ -181,6 +193,22 @@ class ControllerManager(
         sendEnvelope(
             BridgeJson.envelope(MessageType.SET_MOBILE_DATA, BoolTogglePayload(enabled)),
             "Mobile data"
+        )
+    }
+
+    fun setWifi(enabled: Boolean) {
+        _telemetry.value = _telemetry.value.copy(wifiEnabled = enabled)
+        sendEnvelope(
+            BridgeJson.envelope(MessageType.SET_WIFI, BoolTogglePayload(enabled)),
+            "Wi-Fi"
+        )
+    }
+
+    fun restartShizuku(port: Int = latestSettings.localAdbPort) {
+        _toastEvents.tryEmit("Sending Start Shizuku command (ADB :$port)...")
+        sendEnvelope(
+            BridgeJson.envelope(MessageType.RESTART_SHIZUKU, RestartShizukuPayload(port)),
+            "Restart Shizuku"
         )
     }
 
@@ -280,9 +308,31 @@ class ControllerManager(
         _callState.value = CallStatePayload()
     }
 
-    // --- Milestone 2: Alerts ---
+    // --- Alerts & SMS Inbox & 1:1 Notification Sync ---
     fun clearAlerts() {
         _alerts.value = emptyList()
+    }
+
+    fun loadSmsInbox(query: String = "") = sendEnvelope(
+        BridgeJson.envelope(MessageType.GET_SMS_INBOX, SmsQueryPayload(query = query, limit = 50)),
+        "SMS inbox"
+    )
+
+    fun dismissRemoteNotification(notifKey: String) {
+        sendEnvelope(
+            BridgeJson.envelope(MessageType.NOTIFICATION_DISMISS, NotificationDismissPayload(notifKey)),
+            "Dismiss notification"
+        )
+    }
+
+    fun triggerRemoteNotificationAction(notifKey: String, actionIndex: Int, replyText: String? = null) {
+        sendEnvelope(
+            BridgeJson.envelope(
+                MessageType.NOTIFICATION_ACTION,
+                NotificationActionPayload(notifKey, actionIndex, replyText)
+            ),
+            "Notification action"
+        )
     }
 
     fun copyTextLocal(label: String, text: String) {
@@ -352,6 +402,13 @@ class ControllerManager(
             MessageType.MEDIA_STATE -> {
                 val m = runCatching { BridgeJson.decodePayload<MediaState>(envelope) }.getOrNull() ?: return
                 _mediaState.value = m
+                mediaNotifier.updateMedia(m) { action -> sendMediaControl(action) }
+            }
+
+            MessageType.MEDIA_ART -> {
+                val art = runCatching { BridgeJson.decodePayload<MediaArtPayload>(envelope) }.getOrNull() ?: return
+                mediaNotifier.updateArt(art)
+                mediaNotifier.updateMedia(_mediaState.value) { action -> sendMediaControl(action) }
             }
 
             MessageType.CLIPBOARD_DATA -> {
@@ -369,11 +426,11 @@ class ControllerManager(
 
             MessageType.COMMAND_RESULT -> {
                 val res = runCatching { BridgeJson.decodePayload<CommandResultPayload>(envelope) }.getOrNull() ?: return
-                // Only show snackbar on real errors or explicit test result (no toggle spam!)
+                // Only show snackbar on real errors, explicit 3s test, or Shizuku restart result!
                 if (!res.success && res.message.isNotBlank()) {
                     _toastEvents.emit("Error: ${res.message}")
                     DiagnosticLog.error(tag, "${res.action}: ${res.message}")
-                } else if (res.action == MessageType.TEST_SCREEN_OFF && res.message.isNotBlank()) {
+                } else if ((res.action == MessageType.TEST_SCREEN_OFF || res.action == MessageType.RESTART_SHIZUKU) && res.message.isNotBlank()) {
                     _toastEvents.emit(res.message)
                 }
             }
@@ -397,6 +454,17 @@ class ControllerManager(
                 val event = runCatching { BridgeJson.decodePayload<AlertEventPayload>(envelope) }.getOrNull() ?: return
                 _alerts.update { current -> (listOf(event) + current).take(100) }
                 alertNotifier.showAlert(event)
+            }
+
+            MessageType.SMS_INBOX_RESULT -> {
+                val res = runCatching { BridgeJson.decodePayload<SmsInboxResultPayload>(envelope) }.getOrNull() ?: return
+                _smsInbox.value = res.messages
+            }
+
+            MessageType.NOTIFICATION_DISMISSED_REMOTE -> {
+                val payload = runCatching { BridgeJson.decodePayload<NotificationDismissPayload>(envelope) }.getOrNull() ?: return
+                alertNotifier.cancelByRemoteKey(payload.notifKey)
+                _alerts.update { list -> list.filterNot { it.notifKey == payload.notifKey } }
             }
 
             MessageType.MIRROR_STATUS -> {

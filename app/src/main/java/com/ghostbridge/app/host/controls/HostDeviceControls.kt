@@ -279,6 +279,8 @@ class HostDeviceControls(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    fun isWifiEnabled(): Boolean = runCatching { wifiManager?.isWifiEnabled == true }.getOrDefault(false)
+
     fun isHotspotEnabled(): Boolean {
         val wm = wifiManager ?: return false
         return runCatching {

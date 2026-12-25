@@ -9,13 +9,15 @@ object HostAlertBus {
     private val _events = MutableSharedFlow<AlertEventPayload>(extraBufferCapacity = 32)
     val events: SharedFlow<AlertEventPayload> = _events.asSharedFlow()
 
+    private val _dismissedKeys = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val dismissedKeys: SharedFlow<String> = _dismissedKeys.asSharedFlow()
+
     private val recentKeys = LinkedHashMap<String, Long>()
-    private const val DEDUP_WINDOW_MS = 5_000L
+    private const val DEDUP_WINDOW_MS = 4_000L
 
     @Synchronized
     fun emit(event: AlertEventPayload) {
         val now = System.currentTimeMillis()
-        // Prune stale dedup entries
         val iter = recentKeys.entries.iterator()
         while (iter.hasNext()) {
             val entry = iter.next()
@@ -34,5 +36,11 @@ object HostAlertBus {
         }
         recentKeys[dedupKey] = now
         _events.tryEmit(event)
+    }
+
+    fun emitDismissed(notifKey: String) {
+        if (notifKey.isNotBlank()) {
+            _dismissedKeys.tryEmit(notifKey)
+        }
     }
 }

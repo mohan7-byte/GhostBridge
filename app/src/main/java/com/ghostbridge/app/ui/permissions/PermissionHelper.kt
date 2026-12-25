@@ -2,6 +2,7 @@ package com.ghostbridge.app.ui.permissions
 
 import android.Manifest
 import android.app.NotificationManager
+import android.app.role.RoleManager
 import android.bluetooth.BluetoothAdapter
 import android.content.ComponentName
 import android.content.Context
@@ -11,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.telecom.TelecomManager
 import androidx.core.content.ContextCompat
 import com.ghostbridge.app.host.media.GhostBridgeNotificationListener
 
@@ -116,6 +118,31 @@ object PermissionHelper {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return false
         return nm.isNotificationPolicyAccessGranted
+    }
+
+    fun isDefaultDialer(context: Context): Boolean {
+        val tm = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+            ?: return false
+        return tm.defaultDialerPackage == context.packageName
+    }
+
+    fun requestDefaultDialerIntent(context: Context): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val rm = context.getSystemService(Context.ROLE_SERVICE) as? RoleManager
+            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_DIALER)) {
+                rm.createRequestRoleIntent(RoleManager.ROLE_DIALER)
+            } else {
+                @Suppress("DEPRECATION")
+                Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER).apply {
+                    putExtra(TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, context.packageName)
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER).apply {
+                putExtra(TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, context.packageName)
+            }
+        }
     }
 
     fun bluetoothEnableIntent(): Intent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)

@@ -5,16 +5,30 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
+import android.util.Base64
 import androidx.core.app.NotificationCompat
+import androidx.core.app.RemoteInput
 import com.ghostbridge.app.MainActivity
 import com.ghostbridge.app.R
 import com.ghostbridge.app.data.model.AlertEventPayload
 import com.ghostbridge.app.ui.permissions.PermissionHelper
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
+/**
+ * Mirrors Redmi notifications 1:1 on Samsung with cached original app icons, BigText content,
+ * Copy OTP button, original Action buttons (including Direct Reply RemoteInput!), and
+ * 2-way Dismiss synchronization.
+ */
 class AlertNotifier(private val context: Context) {
 
+    private val nm = context.getSystemService(NotificationManager::class.java)
     private val nextNotifId = AtomicInteger(3000)
+    private val keyToNotifId = ConcurrentHashMap<String, Int>()
+    private val iconCache = ConcurrentHashMap<String, Bitmap>()
 
     init {
         createChannels()
@@ -22,15 +36,30 @@ class AlertNotifier(private val context: Context) {
 
     fun showAlert(event: AlertEventPayload) {
         if (!PermissionHelper.hasPostNotificationsPermission(context)) return
-        val nm = context.getSystemService(NotificationManager::class.java) ?: return
-        val notifId = nextNotifId.getAndIncrement()
+        val manager = nm ?: return
+
+        // Cache tiny app icon once per package so every notification from that app shows its real icon
+        if (!event.iconBase64.isNullOrBlank() && event.packageName.isNotBlank()) {
+            runCatching {
+                val bytes = Base64.decode(event.iconBase64, Base64.NO_WRAP)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let {
+                    iconCache[event.packageName] = it
+                }
+            }
+        }
+
+        val notifId = if (event.notifKey.isNotBlank()) {
+            keyToNotifId.getOrPut(event.notifKey) { nextNotifId.getAndIncrement() }
+        } else {
+            nextNotifId.getAndIncrement()
+        }
 
         val hasOtp = !event.otpCode.isNullOrBlank()
         val channelId = if (hasOtp) OTP_CHANNEL_ID else NORMAL_CHANNEL_ID
         val title = if (hasOtp) {
-            "OTP ${event.otpCode} • ${event.appName}"
+            "OTP ${event.otpCode} • ${event.title.ifBlank { event.appName }}"
         } else {
-            "${event.appName}: ${event.title}"
+            event.title.ifBlank { event.appName }
         }
         val body = event.body.ifBlank { event.title }
 
@@ -48,11 +77,31 @@ class AlertNotifier(private val context: Context) {
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle(title)
             .setContentText(body)
+            .setSubText(listOf(event.appName, event.subText).filter { it.isNotBlank() }.joinToString(" • "))
+            .setLargeIcon(iconCache[event.packageName])
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(if (hasOtp) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setWhen(event.timestampMs.takeIf { it > 0L } ?: System.currentTimeMillis())
+            .setShowWhen(true)
             .setAutoCancel(true)
             .setContentIntent(openPi)
 
+        // 2-way Dismiss sync: swiping on Samsung removes it on Redmi too
+        if (event.notifKey.isNotBlank()) {
+            val dismissIntent = Intent(context, MirroredNotifActionReceiver::class.java).apply {
+                action = MirroredNotifActionReceiver.ACTION_DISMISS
+                putExtra(MirroredNotifActionReceiver.EXTRA_NOTIF_KEY, event.notifKey)
+            }
+            val dismissPi = PendingIntent.getBroadcast(
+                context,
+                notifId + 100_000,
+                dismissIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.setDeleteIntent(dismissPi)
+        }
+
+        // One-Tap Copy OTP button
         if (hasOtp) {
             val copyIntent = Intent(context, OtpActionReceiver::class.java).apply {
                 putExtra(OtpActionReceiver.EXTRA_OTP, event.otpCode)
@@ -60,22 +109,54 @@ class AlertNotifier(private val context: Context) {
             }
             val copyPi = PendingIntent.getBroadcast(
                 context,
-                notifId,
+                notifId + 200_000,
                 copyIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            builder.addAction(
-                android.R.drawable.ic_menu_save,
-                "Copy OTP ${event.otpCode}",
-                copyPi
-            )
+            builder.addAction(android.R.drawable.ic_menu_save, "Copy OTP ${event.otpCode}", copyPi)
         }
 
-        nm.notify(notifId, builder.build())
+        // Mirror original notification action buttons (including Direct Reply RemoteInput!)
+        if (event.notifKey.isNotBlank()) {
+            val remainingSlots = (3 - if (hasOtp) 1 else 0).coerceAtLeast(0)
+            event.actions.take(remainingSlots).forEach { act ->
+                val actIntent = Intent(context, MirroredNotifActionReceiver::class.java).apply {
+                    action = MirroredNotifActionReceiver.ACTION_TRIGGER
+                    putExtra(MirroredNotifActionReceiver.EXTRA_NOTIF_KEY, event.notifKey)
+                    putExtra(MirroredNotifActionReceiver.EXTRA_ACTION_INDEX, act.index)
+                }
+                val flags = if (act.hasRemoteInput && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                }
+                val actPi = PendingIntent.getBroadcast(
+                    context,
+                    notifId + 300_000 + act.index,
+                    actIntent,
+                    flags
+                )
+                val actionBuilder = NotificationCompat.Action.Builder(0, act.title, actPi)
+                if (act.hasRemoteInput) {
+                    val ri = RemoteInput.Builder(MirroredNotifActionReceiver.KEY_REPLY_TEXT)
+                        .setLabel(act.title)
+                        .build()
+                    actionBuilder.addRemoteInput(ri)
+                }
+                builder.addAction(actionBuilder.build())
+            }
+        }
+
+        manager.notify(notifId, builder.build())
+    }
+
+    fun cancelByRemoteKey(notifKey: String) {
+        val id = keyToNotifId.remove(notifKey) ?: return
+        nm?.cancel(id)
     }
 
     private fun createChannels() {
-        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        val manager = nm ?: return
         val otpChannel = NotificationChannel(
             OTP_CHANNEL_ID,
             context.getString(R.string.mirrored_alert_channel_name),
@@ -89,10 +170,10 @@ class AlertNotifier(private val context: Context) {
             "Mirrored App Notifications",
             NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-            description = "Regular notifications mirrored from Host phone."
+            description = "1:1 notifications mirrored from Host phone."
         }
-        nm.createNotificationChannel(otpChannel)
-        nm.createNotificationChannel(normalChannel)
+        manager.createNotificationChannel(otpChannel)
+        manager.createNotificationChannel(normalChannel)
     }
 
     companion object {

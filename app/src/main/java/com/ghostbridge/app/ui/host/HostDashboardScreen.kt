@@ -79,6 +79,7 @@ import com.ghostbridge.app.GhostBridgeApp
 import com.ghostbridge.app.data.log.DiagnosticLog
 import com.ghostbridge.app.data.model.ConnectionStatus
 import com.ghostbridge.app.host.service.HostForegroundService
+import com.ghostbridge.app.host.shizuku.LocalAdbShizukuStarter
 import com.ghostbridge.app.ui.permissions.PermissionHelper
 import com.ghostbridge.app.ui.theme.GhostColors
 import kotlinx.coroutines.launch
@@ -106,12 +107,20 @@ fun HostDashboardScreen(
 
     var refreshTick by remember { mutableIntStateOf(0) }
     var testingScreenOff by remember { mutableStateOf(false) }
+    var restartingShizuku by remember { mutableStateOf(false) }
+    val localAdbStarter = remember { LocalAdbShizukuStarter(context.applicationContext) }
 
     val permLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         refreshTick++
         HostForegroundService.start(context)
+    }
+
+    val roleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        refreshTick++
     }
 
     // Re-evaluate checklist whenever user returns from Settings
@@ -157,6 +166,9 @@ fun HostDashboardScreen(
     }
     val smsPermsOk = remember(refreshTick) {
         PermissionHelper.hasSmsPermissions(context)
+    }
+    val defaultDialerOk = remember(refreshTick) {
+        PermissionHelper.isDefaultDialer(context)
     }
 
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
@@ -383,14 +395,26 @@ fun HostDashboardScreen(
                         title = "Shizuku Bound (UID 2000)",
                         subtitle = when {
                             shizukuStatus.serviceBound -> "Active (UID ${shizukuStatus.uid})"
-                            !shizukuStatus.binderAlive -> "Start Shizuku via ADB first"
+                            !shizukuStatus.binderAlive -> "Start via ADB 5555 below or Shizuku app"
                             !shizukuStatus.permissionGranted -> "Tap to authorize GhostBridge"
                             else -> "Tap to bind UserService"
                         },
                         ok = shizukuStatus.serviceBound,
-                        actionLabel = if (!shizukuStatus.permissionGranted) "Allow" else "Bind",
+                        actionLabel = if (!shizukuStatus.binderAlive) "Start" else if (!shizukuStatus.permissionGranted) "Allow" else "Bind",
                         onAction = {
-                            if (!shizukuStatus.permissionGranted) {
+                            if (!shizukuStatus.binderAlive && !restartingShizuku) {
+                                restartingShizuku = true
+                                scope.launch {
+                                    val (ok, msg) = localAdbStarter.startShizuku(settings.localAdbPort)
+                                    restartingShizuku = false
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    if (ok) {
+                                        app.shizukuManager.refreshState()
+                                        app.shizukuManager.bindServiceIfNeeded()
+                                    }
+                                    refreshTick++
+                                }
+                            } else if (!shizukuStatus.permissionGranted) {
                                 app.shizukuManager.requestPermission()
                             } else {
                                 app.shizukuManager.bindServiceIfNeeded()
@@ -443,10 +467,25 @@ fun HostDashboardScreen(
 
                     ChecklistRow(
                         title = "SMS & OTP Capture",
-                        subtitle = if (smsPermsOk) "Granted (Instant OTP forwarding ready)" else "Needed to forward incoming SMS & OTP codes",
+                        subtitle = if (smsPermsOk) "Granted (Inbox & OTP forwarding ready)" else "Needed to forward & browse SMS messages",
                         ok = smsPermsOk,
                         actionLabel = "Grant",
                         onAction = { permLauncher.launch(PermissionHelper.requiredSmsPermissions()) }
+                    )
+                    HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.5f))
+
+                    ChecklistRow(
+                        title = "Default Phone App (Speakerphone Fix)",
+                        subtitle = if (defaultDialerOk) {
+                            "Enabled — native InCallService Speaker & End active"
+                        } else {
+                            "Set on Redmi Host ONLY for 100% reliable Speakerphone"
+                        },
+                        ok = defaultDialerOk,
+                        actionLabel = "Set",
+                        onAction = {
+                            runCatching { roleLauncher.launch(PermissionHelper.requestDefaultDialerIntent(context)) }
+                        }
                     )
                 }
             }

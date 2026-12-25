@@ -30,6 +30,9 @@ data class UserSettings(
     val mirrorMaxFps: Int = 30,  // 24, 30, 60
     val mirrorBitRate: Int = 2_000_000, // 1M, 2M, 4M, 8M
     val mirrorFillScreen: Boolean = false,
+    val autoPlayOnLaunch: Boolean = true,
+    val mirrorAllNotifications: Boolean = true,
+    val localAdbPort: Int = 5555,
     val quickApps: List<QuickAppEntry> = defaultQuickApps
 ) {
     companion object {
@@ -56,6 +59,9 @@ class AppPreferences(private val context: Context) {
         val MIRROR_MAX_FPS = intPreferencesKey("mirror_max_fps")
         val MIRROR_BITRATE = intPreferencesKey("mirror_bitrate")
         val MIRROR_FILL_SCREEN = booleanPreferencesKey("mirror_fill_screen")
+        val AUTO_PLAY_ON_LAUNCH = booleanPreferencesKey("auto_play_on_launch")
+        val MIRROR_ALL_NOTIFS = booleanPreferencesKey("mirror_all_notifs")
+        val LOCAL_ADB_PORT = intPreferencesKey("local_adb_port")
         val QUICK_APPS = stringPreferencesKey("quick_apps_json")
     }
 
@@ -90,6 +96,9 @@ class AppPreferences(private val context: Context) {
             mirrorMaxFps = (prefs[Keys.MIRROR_MAX_FPS] ?: 30).coerceIn(15, 60),
             mirrorBitRate = (prefs[Keys.MIRROR_BITRATE] ?: 2_000_000).coerceIn(500_000, 12_000_000),
             mirrorFillScreen = prefs[Keys.MIRROR_FILL_SCREEN] ?: false,
+            autoPlayOnLaunch = prefs[Keys.AUTO_PLAY_ON_LAUNCH] ?: true,
+            mirrorAllNotifications = prefs[Keys.MIRROR_ALL_NOTIFS] ?: true,
+            localAdbPort = (prefs[Keys.LOCAL_ADB_PORT] ?: 5555).coerceIn(1, 65535),
             quickApps = quickApps
         )
     }
@@ -134,6 +143,18 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setMirrorFillScreen(fill: Boolean) {
         context.dataStore.edit { it[Keys.MIRROR_FILL_SCREEN] = fill }
+    }
+
+    suspend fun setAutoPlayOnLaunch(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_PLAY_ON_LAUNCH] = enabled }
+    }
+
+    suspend fun setMirrorAllNotifications(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.MIRROR_ALL_NOTIFS] = enabled }
+    }
+
+    suspend fun setLocalAdbPort(port: Int) {
+        context.dataStore.edit { it[Keys.LOCAL_ADB_PORT] = port.coerceIn(1, 65535) }
     }
 
     suspend fun addQuickApp(entry: QuickAppEntry, currentList: List<QuickAppEntry>) {

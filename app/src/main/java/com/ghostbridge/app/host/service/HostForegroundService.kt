@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -25,6 +26,7 @@ import com.ghostbridge.app.data.model.BridgeJson
 import com.ghostbridge.app.data.model.CallActionPayload
 import com.ghostbridge.app.data.model.CallLogQueryPayload
 import com.ghostbridge.app.data.model.CallLogResultPayload
+import com.ghostbridge.app.data.model.CallStatus
 import com.ghostbridge.app.data.model.ClipboardPayload
 import com.ghostbridge.app.data.model.CommandResultPayload
 import com.ghostbridge.app.data.model.ConnectionState
@@ -34,17 +36,27 @@ import com.ghostbridge.app.data.model.ContactsResultPayload
 import com.ghostbridge.app.data.model.DialPayload
 import com.ghostbridge.app.data.model.HostTelemetry
 import com.ghostbridge.app.data.model.LaunchAppPayload
+import com.ghostbridge.app.data.model.MediaAction
 import com.ghostbridge.app.data.model.MediaControlPayload
 import com.ghostbridge.app.data.model.MediaSeekPayload
 import com.ghostbridge.app.data.model.MessageType
+import com.ghostbridge.app.data.model.NotificationActionPayload
+import com.ghostbridge.app.data.model.NotificationDismissPayload
 import com.ghostbridge.app.data.model.PingPayload
+import com.ghostbridge.app.data.model.RestartShizukuPayload
 import com.ghostbridge.app.data.model.RingerPayload
+import com.ghostbridge.app.data.model.SmsInboxResultPayload
+import com.ghostbridge.app.data.model.SmsQueryPayload
 import com.ghostbridge.app.data.model.StartMirrorPayload
 import com.ghostbridge.app.data.model.VolumePayload
 import com.ghostbridge.app.host.alerts.HostAlertBus
+import com.ghostbridge.app.host.alerts.SmsInboxReader
 import com.ghostbridge.app.host.controls.HostDeviceControls
+import com.ghostbridge.app.host.media.GhostBridgeNotificationListener
 import com.ghostbridge.app.host.media.MediaSessionRepository
 import com.ghostbridge.app.host.mirror.HostMirrorManager
+import com.ghostbridge.app.host.shizuku.LocalAdbShizukuStarter
+import com.ghostbridge.app.host.telecom.GhostBridgeInCallService
 import com.ghostbridge.app.host.telecom.HostTelecomController
 import com.ghostbridge.app.ui.permissions.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +82,8 @@ class HostForegroundService : Service() {
     private lateinit var controls: HostDeviceControls
     private lateinit var telecom: HostTelecomController
     private lateinit var mirrorManager: HostMirrorManager
+    private lateinit var smsInbox: SmsInboxReader
+    private lateinit var localAdbStarter: LocalAdbShizukuStarter
 
     private var telemetryLoopJob: Job? = null
     private var receiversRegistered = false
@@ -98,6 +112,7 @@ class HostForegroundService : Service() {
                 }
                 Intent.ACTION_SCREEN_OFF,
                 Intent.ACTION_BATTERY_CHANGED,
+                WifiManager.WIFI_STATE_CHANGED_ACTION,
                 AudioManager.RINGER_MODE_CHANGED_ACTION -> {
                     scope.launch { pushTelemetry() }
                 }
@@ -116,6 +131,8 @@ class HostForegroundService : Service() {
         controls = HostDeviceControls(applicationContext)
         telecom = HostTelecomController(applicationContext, app.shizukuManager)
         mirrorManager = HostMirrorManager(applicationContext, scope, app.shizukuManager)
+        smsInbox = SmsInboxReader(applicationContext)
+        localAdbStarter = LocalAdbShizukuStarter(applicationContext)
 
         createNotificationChannel()
         startForegroundCompat(buildNotification("Starting GhostBridge Host..."))
@@ -151,8 +168,14 @@ class HostForegroundService : Service() {
                 }
                 updateNotification(summary)
                 if (state.status == ConnectionStatus.CONNECTED) {
+                    GhostBridgeNotificationListener.instance?.resetSentIconCache()
+                    MediaSessionRepository.resetArtCache()
                     pushTelemetry()
                     pushMediaState()
+                    MediaSessionRepository.albumArt.value?.let { art ->
+                        btServer.send(BridgeJson.envelope(MessageType.MEDIA_ART, art))
+                    }
+                    telecom.syncCallState()
                     btServer.send(BridgeJson.envelope(MessageType.CALL_STATE, telecom.callState.value))
                     btServer.send(BridgeJson.envelope(MessageType.MIRROR_STATUS, mirrorManager.status.value))
                 }
@@ -174,6 +197,14 @@ class HostForegroundService : Service() {
         }
 
         scope.launch {
+            MediaSessionRepository.albumArt.collect { art ->
+                if (art != null && btServer.isClientConnected) {
+                    btServer.send(BridgeJson.envelope(MessageType.MEDIA_ART, art))
+                }
+            }
+        }
+
+        scope.launch {
             telecom.callState.collect { call ->
                 if (btServer.isClientConnected) {
                     btServer.send(BridgeJson.envelope(MessageType.CALL_STATE, call))
@@ -182,9 +213,30 @@ class HostForegroundService : Service() {
         }
 
         scope.launch {
+            GhostBridgeInCallService.inCallState.collect {
+                if (GhostBridgeInCallService.instance != null) {
+                    telecom.syncCallState()
+                }
+            }
+        }
+
+        scope.launch {
             HostAlertBus.events.collect { alert ->
                 if (btServer.isClientConnected) {
                     btServer.send(BridgeJson.envelope(MessageType.ALERT_EVENT, alert))
+                }
+            }
+        }
+
+        scope.launch {
+            HostAlertBus.dismissedKeys.collect { key ->
+                if (btServer.isClientConnected) {
+                    btServer.send(
+                        BridgeJson.envelope(
+                            MessageType.NOTIFICATION_DISMISSED_REMOTE,
+                            NotificationDismissPayload(key)
+                        )
+                    )
                 }
             }
         }
@@ -246,8 +298,7 @@ class HostForegroundService : Service() {
             var tick = 0
             while (isActive) {
                 if (btServer.isClientConnected) {
-                    // Sync real call state frequently while a call is active (prevents stuck overlay!)
-                    if (telecom.callState.value.state != com.ghostbridge.app.data.model.CallStatus.IDLE || tick % 3 == 0) {
+                    if (telecom.callState.value.state != CallStatus.IDLE || tick % 3 == 0) {
                         telecom.syncCallState()
                     }
                     if (tick % 3 == 0) {
@@ -272,6 +323,10 @@ class HostForegroundService : Service() {
             MessageType.REQUEST_TELEMETRY -> {
                 pushTelemetry()
                 pushMediaState()
+                MediaSessionRepository.albumArt.value?.let { art ->
+                    btServer.send(BridgeJson.envelope(MessageType.MEDIA_ART, art))
+                }
+                telecom.syncCallState()
                 btServer.send(BridgeJson.envelope(MessageType.CALL_STATE, telecom.callState.value))
                 btServer.send(BridgeJson.envelope(MessageType.MIRROR_STATUS, mirrorManager.status.value))
             }
@@ -303,12 +358,32 @@ class HostForegroundService : Service() {
                 }
             }
 
+            MessageType.RESTART_SHIZUKU -> {
+                val req = runCatching { BridgeJson.decodePayload<RestartShizukuPayload>(envelope) }.getOrNull()
+                    ?: RestartShizukuPayload()
+                val (ok, msg) = localAdbStarter.startShizuku(req.port)
+                if (ok) {
+                    delay(1_200L)
+                    app.shizukuManager.refreshState()
+                    app.shizukuManager.bindServiceIfNeeded()
+                }
+                sendResult(envelope.id, MessageType.RESTART_SHIZUKU, ok, msg)
+                pushTelemetry()
+            }
+
             MessageType.MEDIA_CONTROL -> {
                 val payload = runCatching { BridgeJson.decodePayload<MediaControlPayload>(envelope) }.getOrNull()
                 if (payload != null) {
+                    val hadSession = MediaSessionRepository.mediaState.value.hasActiveSession
                     val (ok, msg) = MediaSessionRepository.dispatch(payload.action)
-                    if (!ok) sendResult(envelope.id, MessageType.MEDIA_CONTROL, false, msg)
-                    delay(180L)
+                    // Cold-start hardware key via Shizuku so music starts reliably even with screen OFF
+                    if (!hadSession && app.shizukuManager.status.value.serviceBound) {
+                        val kc = MediaSessionRepository.mediaKeycodeFor(payload.action)
+                        app.shizukuManager.execShell("input keyevent $kc")
+                    } else if (!ok) {
+                        sendResult(envelope.id, MessageType.MEDIA_CONTROL, false, msg)
+                    }
+                    delay(350L)
                     MediaSessionRepository.refreshSessions()
                 }
             }
@@ -349,9 +424,28 @@ class HostForegroundService : Service() {
                     } else {
                         launchPackageStandard(payload.packageName)
                     }
-                    if (!ok) sendResult(envelope.id, MessageType.LAUNCH_APP, false, msg)
-                    delay(600L)
-                    MediaSessionRepository.refreshSessions()
+                    if (!ok) {
+                        sendResult(envelope.id, MessageType.LAUNCH_APP, false, msg)
+                    } else if (payload.autoPlay) {
+                        // Launch then auto-start music playback without unlocking the broken screen!
+                        scope.launch(Dispatchers.IO) {
+                            delay(1_800L)
+                            MediaSessionRepository.refreshSessions()
+                            MediaSessionRepository.dispatch(MediaAction.PLAY)
+                            if (app.shizukuManager.status.value.serviceBound) {
+                                delay(400L)
+                                MediaSessionRepository.refreshSessions()
+                                if (!MediaSessionRepository.mediaState.value.isPlaying) {
+                                    app.shizukuManager.execShell("input keyevent 126") // KEYCODE_MEDIA_PLAY
+                                }
+                            }
+                            delay(800L)
+                            MediaSessionRepository.refreshSessions()
+                        }
+                    } else {
+                        delay(600L)
+                        MediaSessionRepository.refreshSessions()
+                    }
                 }
             }
 
@@ -361,6 +455,23 @@ class HostForegroundService : Service() {
                     val (ok, msg) = app.shizukuManager.setMobileData(payload.enabled)
                     if (!ok) sendResult(envelope.id, MessageType.SET_MOBILE_DATA, false, msg)
                     delay(500L)
+                    pushTelemetry()
+                }
+            }
+
+            MessageType.SET_WIFI -> {
+                val payload = runCatching { BridgeJson.decodePayload<BoolTogglePayload>(envelope) }.getOrNull()
+                if (payload != null) {
+                    if (app.shizukuManager.status.value.serviceBound) {
+                        val cmd = if (payload.enabled) "svc wifi enable" else "svc wifi disable"
+                        val out = app.shizukuManager.execShell(cmd)
+                        if (out.startsWith("ERROR:")) {
+                            sendResult(envelope.id, MessageType.SET_WIFI, false, out)
+                        }
+                    } else {
+                        sendResult(envelope.id, MessageType.SET_WIFI, false, "Start Shizuku on Host to toggle Wi-Fi")
+                    }
+                    delay(450L)
                     pushTelemetry()
                 }
             }
@@ -423,7 +534,7 @@ class HostForegroundService : Service() {
                 pushTelemetry()
             }
 
-            // --- Milestone 2: Calling ---
+            // --- Calling ---
             MessageType.GET_CONTACTS -> {
                 val req = runCatching { BridgeJson.decodePayload<ContactsQueryPayload>(envelope) }.getOrNull()
                     ?: ContactsQueryPayload()
@@ -466,7 +577,38 @@ class HostForegroundService : Service() {
                 }
             }
 
-            // --- Milestone 3: Hotspot + Scrcpy Mirroring ---
+            // --- SMS Inbox & 1:1 Notification Actions / Dismiss Sync ---
+            MessageType.GET_SMS_INBOX -> {
+                val req = runCatching { BridgeJson.decodePayload<SmsQueryPayload>(envelope) }.getOrNull()
+                    ?: SmsQueryPayload()
+                val messages = smsInbox.loadMessages(req.query, req.limit)
+                btServer.send(
+                    BridgeJson.envelope(
+                        MessageType.SMS_INBOX_RESULT,
+                        SmsInboxResultPayload(query = req.query, messages = messages),
+                        id = envelope.id
+                    )
+                )
+            }
+
+            MessageType.NOTIFICATION_DISMISS -> {
+                val req = runCatching { BridgeJson.decodePayload<NotificationDismissPayload>(envelope) }.getOrNull()
+                if (req != null) {
+                    GhostBridgeNotificationListener.instance?.dismissRemote(req.notifKey)
+                }
+            }
+
+            MessageType.NOTIFICATION_ACTION -> {
+                val req = runCatching { BridgeJson.decodePayload<NotificationActionPayload>(envelope) }.getOrNull()
+                if (req != null) {
+                    val (ok, msg) = GhostBridgeNotificationListener.instance
+                        ?.triggerAction(req.notifKey, req.actionIndex, req.replyText)
+                        ?: (false to "Notification Listener not connected")
+                    if (!ok) sendResult(envelope.id, MessageType.NOTIFICATION_ACTION, false, msg)
+                }
+            }
+
+            // --- Hotspot + Scrcpy Mirroring ---
             MessageType.START_MIRROR -> {
                 val req = runCatching { BridgeJson.decodePayload<StartMirrorPayload>(envelope) }.getOrNull()
                     ?: StartMirrorPayload()
@@ -519,11 +661,13 @@ class HostForegroundService : Service() {
             signalLevel = signalLevel,
             networkType = networkType,
             mobileDataEnabled = controls.isMobileDataEnabled(),
+            wifiEnabled = controls.isWifiEnabled(),
             hotspotEnabled = controls.isHotspotEnabled() || mirrorManager.isHotspotActive(),
             shizukuAvailable = shizuku.binderAlive,
             shizukuAuthorized = shizuku.permissionGranted,
             shizukuBound = shizuku.serviceBound,
             shizukuUid = shizuku.uid,
+            isDefaultDialer = PermissionHelper.isDefaultDialer(applicationContext),
             ghostGuardEnabled = ghostGuardEnabled,
             screenInteractive = controls.isScreenInteractive(),
             torchOn = controls.isTorchOn(),
@@ -559,6 +703,7 @@ class HostForegroundService : Service() {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
             addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
             addAction("android.media.VOLUME_CHANGED_ACTION")
         }

@@ -43,6 +43,8 @@ import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -91,8 +93,10 @@ fun HomeTab(
     onTestScreenOff3s: () -> Unit,
     onToggleGhostGuard: (Boolean) -> Unit,
     onToggleMobileData: (Boolean) -> Unit,
+    onToggleWifi: (Boolean) -> Unit,
     onToggleHotspot: (Boolean) -> Unit,
     onToggleTorch: (Boolean) -> Unit,
+    onRestartShizuku: () -> Unit,
     onSetRingerMode: (RingerMode) -> Unit,
     onPushClipboard: () -> Unit,
     onPullClipboard: () -> Unit,
@@ -337,6 +341,22 @@ fun HomeTab(
                     Spacer(Modifier.width(6.dp))
                     Text("Test Screen Off (3s)")
                 }
+                if (isConnected && !telemetry.shizukuBound) {
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = onRestartShizuku,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = GhostColors.Warning,
+                            contentColor = GhostColors.Background
+                        )
+                    ) {
+                        Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Start Shizuku (via Local ADB)")
+                    }
+                }
             }
         }
 
@@ -359,7 +379,7 @@ fun HomeTab(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     QuickToggleTile(
-                        title = "Data",
+                        title = "Mobile Data",
                         value = if (telemetry.mobileDataEnabled) "ON" else "OFF",
                         active = telemetry.mobileDataEnabled,
                         icon = Icons.Rounded.DataUsage,
@@ -367,6 +387,18 @@ fun HomeTab(
                         onClick = { onToggleMobileData(!telemetry.mobileDataEnabled) },
                         modifier = Modifier.weight(1f)
                     )
+                    QuickToggleTile(
+                        title = "Wi-Fi",
+                        value = if (telemetry.wifiEnabled) "ON" else "OFF",
+                        active = telemetry.wifiEnabled,
+                        icon = if (telemetry.wifiEnabled) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
+                        enabled = isConnected,
+                        onClick = { onToggleWifi(!telemetry.wifiEnabled) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     QuickToggleTile(
                         title = "Hotspot",
                         value = if (telemetry.hotspotEnabled) "ON" else "OFF",
@@ -449,30 +481,42 @@ fun HomeTab(
                     }
                 }
 
-                // Find My Redmi
-                Button(
-                    onClick = {
-                        if (telemetry.findAlarmActive) onStopFindRedmi() else onStartFindRedmi()
-                    },
-                    enabled = isConnected,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (telemetry.findAlarmActive) GhostColors.Danger else GhostColors.SurfaceElevated,
-                        contentColor = GhostColors.TextPrimary
-                    )
-                ) {
-                    Icon(
-                        imageVector = if (telemetry.findAlarmActive) {
-                            Icons.Rounded.NotificationsOff
-                        } else {
-                            Icons.Rounded.NotificationsActive
+                // Find My Redmi + Start Shizuku
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            if (telemetry.findAlarmActive) onStopFindRedmi() else onStartFindRedmi()
                         },
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (telemetry.findAlarmActive) "Stop Redmi Alarm" else "Find My Redmi")
+                        enabled = isConnected,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (telemetry.findAlarmActive) GhostColors.Danger else GhostColors.SurfaceElevated,
+                            contentColor = GhostColors.TextPrimary
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (telemetry.findAlarmActive) {
+                                Icons.Rounded.NotificationsOff
+                            } else {
+                                Icons.Rounded.NotificationsActive
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (telemetry.findAlarmActive) "Stop Alarm" else "Find Redmi")
+                    }
+                    OutlinedButton(
+                        onClick = onRestartShizuku,
+                        enabled = isConnected,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (telemetry.shizukuBound) "Shizuku OK" else "Start Shizuku")
+                    }
                 }
             }
         }

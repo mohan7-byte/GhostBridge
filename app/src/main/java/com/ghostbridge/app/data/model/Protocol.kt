@@ -62,6 +62,7 @@ object MessageType {
 
     // Music & Media
     const val MEDIA_STATE = "MEDIA_STATE"
+    const val MEDIA_ART = "MEDIA_ART"
     const val MEDIA_CONTROL = "MEDIA_CONTROL"
     const val MEDIA_SEEK = "MEDIA_SEEK"
     const val SET_MEDIA_VOLUME = "SET_MEDIA_VOLUME"
@@ -71,8 +72,10 @@ object MessageType {
     // Quick Controls & Utilities
     const val SET_MOBILE_DATA = "SET_MOBILE_DATA"
     const val SET_HOTSPOT = "SET_HOTSPOT"
+    const val SET_WIFI = "SET_WIFI"
     const val SET_TORCH = "SET_TORCH"
     const val SET_RINGER_MODE = "SET_RINGER_MODE"
+    const val RESTART_SHIZUKU = "RESTART_SHIZUKU"
     const val CLIPBOARD_PUSH = "CLIPBOARD_PUSH"
     const val CLIPBOARD_PULL = "CLIPBOARD_PULL"
     const val CLIPBOARD_DATA = "CLIPBOARD_DATA"
@@ -88,6 +91,11 @@ object MessageType {
     const val CALL_ACTION = "CALL_ACTION"
     const val CALL_STATE = "CALL_STATE"
     const val ALERT_EVENT = "ALERT_EVENT"
+    const val GET_SMS_INBOX = "GET_SMS_INBOX"
+    const val SMS_INBOX_RESULT = "SMS_INBOX_RESULT"
+    const val NOTIFICATION_DISMISS = "NOTIFICATION_DISMISS"
+    const val NOTIFICATION_DISMISSED_REMOTE = "NOTIFICATION_DISMISSED_REMOTE"
+    const val NOTIFICATION_ACTION = "NOTIFICATION_ACTION"
 
     // Milestone 3 (Hotspot + Scrcpy Mirroring)
     const val START_MIRROR = "START_MIRROR"
@@ -107,11 +115,13 @@ data class HostTelemetry(
     val signalLevel: Int = 0, // 0..4
     val networkType: String = "Unknown",
     val mobileDataEnabled: Boolean = false,
+    val wifiEnabled: Boolean = false,
     val hotspotEnabled: Boolean = false,
     val shizukuAvailable: Boolean = false,
     val shizukuAuthorized: Boolean = false,
     val shizukuBound: Boolean = false,
     val shizukuUid: Int = -1,
+    val isDefaultDialer: Boolean = false,
     val ghostGuardEnabled: Boolean = true,
     val screenInteractive: Boolean = true,
     val torchOn: Boolean = false,
@@ -138,7 +148,14 @@ data class MediaState(
     val positionMs: Long = 0L,
     val positionUpdatedAtMs: Long = 0L,
     val volume: Int = 0,
-    val maxVolume: Int = 15
+    val maxVolume: Int = 15,
+    val albumArtHash: String = ""
+)
+
+@Serializable
+data class MediaArtPayload(
+    val hash: String,
+    val base64Jpeg: String
 )
 
 @Serializable
@@ -178,7 +195,13 @@ data class RingerPayload(
 
 @Serializable
 data class LaunchAppPayload(
-    val packageName: String
+    val packageName: String,
+    val autoPlay: Boolean = false
+)
+
+@Serializable
+data class RestartShizukuPayload(
+    val port: Int = 5555
 )
 
 @Serializable
@@ -291,6 +314,13 @@ enum class AlertSourceType {
 }
 
 @Serializable
+data class MirroredNotifAction(
+    val index: Int,
+    val title: String,
+    val hasRemoteInput: Boolean = false
+)
+
+@Serializable
 data class AlertEventPayload(
     val id: String,
     val sourceType: AlertSourceType,
@@ -299,8 +329,47 @@ data class AlertEventPayload(
     val sender: String = "",
     val title: String = "",
     val body: String = "",
+    val subText: String = "",
+    val notifKey: String = "",
     val otpCode: String? = null,
+    val iconBase64: String? = null,
+    val actions: List<MirroredNotifAction> = emptyList(),
     val timestampMs: Long = 0L
+)
+
+@Serializable
+data class NotificationDismissPayload(
+    val notifKey: String
+)
+
+@Serializable
+data class NotificationActionPayload(
+    val notifKey: String,
+    val actionIndex: Int,
+    val replyText: String? = null
+)
+
+@Serializable
+data class SmsQueryPayload(
+    val query: String = "",
+    val limit: Int = 40
+)
+
+@Serializable
+data class SmsMessageEntry(
+    val id: Long,
+    val address: String,
+    val contactName: String = "",
+    val body: String,
+    val timestampMs: Long,
+    val isSent: Boolean = false,
+    val otpCode: String? = null
+)
+
+@Serializable
+data class SmsInboxResultPayload(
+    val query: String = "",
+    val messages: List<SmsMessageEntry> = emptyList()
 )
 
 // --- Milestone 3: Hotspot + Scrcpy Mirroring ---
