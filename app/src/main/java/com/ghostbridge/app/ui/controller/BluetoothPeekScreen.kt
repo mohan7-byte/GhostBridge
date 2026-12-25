@@ -13,12 +13,13 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenLockPortrait
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -47,12 +49,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,22 +81,46 @@ import com.ghostbridge.app.data.model.PeekUiElementsPayload
 import com.ghostbridge.app.ui.theme.GhostColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private enum class PeekMode(val label: String) {
-    IMAGE("Image Peek"),
-    TEXT("Text Buttons")
+    IMAGE("Peek"),
+    TEXT("Text UI")
 }
+
+private data class PeekPresetSpec(
+    val id: String,
+    val label: String,
+    val width: Int,
+    val quality: Int,
+    val format: String,
+    val grayscale: Boolean
+)
+
+private val PEEK_PRESETS = listOf(
+    PeekPresetSpec("ULTRA", "Ultra (2-4KB)", 190, 22, "WEBP", true),
+    PeekPresetSpec("FAST", "Fast", 300, 35, "WEBP", false),
+    PeekPresetSpec("BALANCED", "Balanced", 420, 52, "WEBP", false),
+    PeekPresetSpec("HD", "HD", 560, 68, "WEBP", false)
+)
 
 /**
  * Pure-Bluetooth screen control (ZERO Hotspot / Wi-Fi required!):
- * - Image Peek: low-res ~15-30 KB JPEG screenshot over BT (~0.3s) with Tap/Swipe
+ * - Image Peek: Ultra-compact WebP/JPEG (down to ~2-4 KB via raw screencap + optional grayscale!)
  * - Text Buttons: uiautomator XML dump (~1-3 KB) rendered as tappable text chips
  */
 @Composable
 fun BluetoothPeekScreen(
     peekFrame: PeekFramePayload?,
     peekUiElements: PeekUiElementsPayload?,
-    onCapture: (maxWidth: Int, quality: Int) -> Unit,
+    preset: String,
+    peekWidth: Int,
+    peekQuality: Int,
+    peekFormat: String,
+    peekGrayscale: Boolean,
+    autoIntervalMs: Long,
+    onSaveSettings: (preset: String, width: Int, quality: Int, format: String, grayscale: Boolean, intervalMs: Long) -> Unit,
+    onCapture: (maxWidth: Int, quality: Int, format: String, grayscale: Boolean, skipUnchanged: Boolean) -> Unit,
     onDumpUi: () -> Unit,
     onTap: (Int, Int) -> Unit,
     onSwipe: (Int, Int, Int, Int, Int) -> Unit,
@@ -103,15 +134,12 @@ fun BluetoothPeekScreen(
     var mode by remember { mutableStateOf(PeekMode.IMAGE) }
     var autoRefresh by remember { mutableStateOf(false) }
     var showTypeDialog by remember { mutableStateOf(false) }
-    var hdPeek by remember { mutableStateOf(false) }
+    var showQualityDialog by remember { mutableStateOf(false) }
     var imageSize by remember { mutableStateOf(IntSize.Zero) }
 
-    val widthPx = if (hdPeek) 540 else 360
-    val qualityVal = if (hdPeek) 58 else 40
-
-    fun refreshNow() {
+    fun refreshNow(skipUnchanged: Boolean = false) {
         if (mode == PeekMode.IMAGE) {
-            onCapture(widthPx, qualityVal)
+            onCapture(peekWidth, peekQuality, peekFormat, peekGrayscale, skipUnchanged)
         } else {
             onDumpUi()
         }
@@ -119,26 +147,28 @@ fun BluetoothPeekScreen(
 
     fun refreshAfterAction() {
         scope.launch {
-            delay(550L)
-            refreshNow()
+            delay(480L)
+            refreshNow(skipUnchanged = false)
         }
     }
 
     BackHandler { onExit() }
 
     LaunchedEffect(mode) {
-        refreshNow()
+        refreshNow(skipUnchanged = false)
     }
 
-    LaunchedEffect(autoRefresh, mode, hdPeek) {
+    LaunchedEffect(autoRefresh, mode, peekWidth, peekQuality, peekFormat, peekGrayscale, autoIntervalMs) {
         while (autoRefresh) {
-            delay(if (mode == PeekMode.IMAGE) 2_000L else 3_000L)
-            refreshNow()
+            delay(if (mode == PeekMode.IMAGE) autoIntervalMs else 3_000L)
+            refreshNow(skipUnchanged = true)
         }
     }
 
-    val bitmap = remember(peekFrame?.timestampMs, peekFrame?.base64Jpeg) {
+    // Re-decode bitmap ONLY when base64 payload actually changes (keeps frame intact on UNCHANGED!)
+    val bitmap = remember(peekFrame?.base64Jpeg) {
         val b64 = peekFrame?.base64Jpeg ?: return@remember null
+        if (b64.isEmpty()) return@remember null
         runCatching {
             val bytes = Base64.decode(b64, Base64.NO_WRAP)
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
@@ -149,6 +179,18 @@ fun BluetoothPeekScreen(
     val screenH = (peekFrame?.screenHeight ?: 2340).coerceAtLeast(1)
     val aspect = (screenW.toFloat() / screenH.toFloat()).coerceIn(0.35f, 2.2f)
 
+    val statsLabel = remember(peekFrame?.sizeBytes, peekFrame?.captureMs, peekFrame?.unchanged) {
+        val bytes = peekFrame?.sizeBytes ?: 0
+        val ms = peekFrame?.captureMs ?: 0L
+        if (bytes <= 0) {
+            ""
+        } else {
+            val kb = "%.1f KB".format(bytes / 1024f)
+            val tag = if (peekFrame?.unchanged == true) " (same)" else ""
+            "$kb • ${ms}ms$tag"
+        }
+    }
+
     Surface(modifier = Modifier.fillMaxSize(), color = GhostColors.Background) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Top Mode Bar
@@ -156,18 +198,18 @@ fun BluetoothPeekScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(GhostColors.Surface)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 FilterChip(
                     selected = mode == PeekMode.IMAGE,
                     onClick = { mode = PeekMode.IMAGE },
                     label = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Peek")
+                            Text("Peek", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 )
@@ -176,30 +218,52 @@ fun BluetoothPeekScreen(
                     onClick = { mode = PeekMode.TEXT },
                     label = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.TextFields, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.TextFields, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Text UI")
+                            Text("Text", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 )
                 if (mode == PeekMode.IMAGE) {
-                    FilterChip(
-                        selected = hdPeek,
-                        onClick = {
-                            hdPeek = !hdPeek
-                            onCapture(if (hdPeek) 540 else 360, if (hdPeek) 58 else 40)
-                        },
-                        label = { Text(if (hdPeek) "HD" else "Fast") }
-                    )
+                    IconButton(onClick = { showQualityDialog = true }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Tune, contentDescription = "Peek Quality", tint = GhostColors.Primary, modifier = Modifier.size(20.dp))
+                    }
                 }
                 Spacer(Modifier.weight(1f))
                 FilterChip(
                     selected = autoRefresh,
                     onClick = { autoRefresh = !autoRefresh },
-                    label = { Text("Auto") }
+                    label = { Text(if (autoRefresh) "Auto" else "Auto", style = MaterialTheme.typography.labelSmall) }
                 )
-                IconButton(onClick = onExit) {
+                IconButton(onClick = onExit, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close", tint = GhostColors.Danger)
+                }
+            }
+
+            // Live Size / Speed / Preset Strip
+            if (mode == PeekMode.IMAGE) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(GhostColors.Background)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val grayTag = if (peekGrayscale) " • Gray" else ""
+                    Text(
+                        text = "$preset • ${peekWidth}px $peekFormat q$peekQuality$grayTag",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GhostColors.TextSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (statsLabel.isNotEmpty()) {
+                        Text(
+                            text = statsLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = GhostColors.Secondary
+                        )
+                    }
                 }
             }
 
@@ -220,7 +284,7 @@ fun BluetoothPeekScreen(
                         ) {
                             CircularProgressIndicator(color = GhostColors.Primary)
                             Text(
-                                "Grabbing Bluetooth Peek screenshot...\n(No Hotspot needed — ~15-30 KB over BT)",
+                                "Capturing compressed $peekFormat frame...\n(No Hotspot needed — raw screencap!)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = GhostColors.TextSecondary,
                                 textAlign = TextAlign.Center
@@ -354,7 +418,7 @@ fun BluetoothPeekScreen(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { refreshNow() }) {
+                IconButton(onClick = { refreshNow(skipUnchanged = false) }) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = GhostColors.Primary)
                 }
                 IconButton(onClick = { showTypeDialog = true }) {
@@ -388,6 +452,23 @@ fun BluetoothPeekScreen(
         }
     }
 
+    if (showQualityDialog) {
+        PeekQualityDialog(
+            initialPreset = preset,
+            initialWidth = peekWidth,
+            initialQuality = peekQuality,
+            initialFormat = peekFormat,
+            initialGrayscale = peekGrayscale,
+            initialIntervalMs = autoIntervalMs,
+            onDismiss = { showQualityDialog = false },
+            onApply = { p, w, q, f, g, intMs ->
+                showQualityDialog = false
+                onSaveSettings(p, w, q, f, g, intMs)
+                onCapture(w, q, f, g, false)
+            }
+        )
+    }
+
     if (showTypeDialog) {
         var text by remember { mutableStateOf("") }
         AlertDialog(
@@ -419,4 +500,125 @@ fun BluetoothPeekScreen(
             }
         )
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PeekQualityDialog(
+    initialPreset: String,
+    initialWidth: Int,
+    initialQuality: Int,
+    initialFormat: String,
+    initialGrayscale: Boolean,
+    initialIntervalMs: Long,
+    onDismiss: () -> Unit,
+    onApply: (String, Int, Int, String, Boolean, Long) -> Unit
+) {
+    var preset by remember { mutableStateOf(initialPreset) }
+    var width by remember { mutableIntStateOf(initialWidth) }
+    var quality by remember { mutableIntStateOf(initialQuality) }
+    var format by remember { mutableStateOf(initialFormat) }
+    var grayscale by remember { mutableStateOf(initialGrayscale) }
+    var intervalMs by remember { mutableLongStateOf(initialIntervalMs) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = GhostColors.Surface,
+        title = { Text("BT Peek Compression") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Presets", style = MaterialTheme.typography.labelMedium, color = GhostColors.TextSecondary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PEEK_PRESETS.forEach { spec ->
+                        FilterChip(
+                            selected = preset == spec.id,
+                            onClick = {
+                                preset = spec.id
+                                width = spec.width
+                                quality = spec.quality
+                                format = spec.format
+                                grayscale = spec.grayscale
+                            },
+                            label = { Text(spec.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
+                Column {
+                    Text("Width: ${width}px", style = MaterialTheme.typography.bodySmall, color = GhostColors.TextPrimary)
+                    Slider(
+                        value = width.toFloat(),
+                        onValueChange = {
+                            preset = "CUSTOM"
+                            width = (it / 10f).roundToInt() * 10
+                        },
+                        valueRange = 140f..720f
+                    )
+                }
+
+                Column {
+                    Text("Quality: $quality%", style = MaterialTheme.typography.bodySmall, color = GhostColors.TextPrimary)
+                    Slider(
+                        value = quality.toFloat(),
+                        onValueChange = {
+                            preset = "CUSTOM"
+                            quality = it.roundToInt()
+                        },
+                        valueRange = 10f..85f
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Format:", style = MaterialTheme.typography.labelMedium, color = GhostColors.TextSecondary)
+                    FilterChip(
+                        selected = format == "WEBP",
+                        onClick = {
+                            preset = "CUSTOM"
+                            format = "WEBP"
+                        },
+                        label = { Text("WebP (best)") }
+                    )
+                    FilterChip(
+                        selected = format == "JPEG",
+                        onClick = {
+                            preset = "CUSTOM"
+                            format = "JPEG"
+                        },
+                        label = { Text("JPEG") }
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Grayscale (smaller + sharper text)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = grayscale,
+                        onCheckedChange = {
+                            preset = "CUSTOM"
+                            grayscale = it
+                        }
+                    )
+                }
+
+                Spacer(Modifier.height(2.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Auto:", style = MaterialTheme.typography.labelMedium, color = GhostColors.TextSecondary)
+                    listOf(500L to "0.5s", 1000L to "1s", 2000L to "2s").forEach { (ms, lbl) ->
+                        FilterChip(
+                            selected = intervalMs == ms,
+                            onClick = { intervalMs = ms },
+                            label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            Button(onClick = { onApply(preset, width, quality, format, grayscale, intervalMs) }) {
+                Text("Apply")
+            }
+        }
+    )
 }

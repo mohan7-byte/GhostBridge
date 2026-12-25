@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.ghostbridge.app.data.model.BridgeJson
@@ -33,6 +34,12 @@ data class UserSettings(
     val autoPlayOnLaunch: Boolean = true,
     val mirrorAllNotifications: Boolean = true,
     val localAdbPort: Int = 5555,
+    val peekPreset: String = "FAST",
+    val peekWidth: Int = 300,
+    val peekQuality: Int = 35,
+    val peekFormat: String = "WEBP",
+    val peekGrayscale: Boolean = false,
+    val peekAutoIntervalMs: Long = 1000L,
     val quickApps: List<QuickAppEntry> = defaultQuickApps
 ) {
     companion object {
@@ -63,6 +70,12 @@ class AppPreferences(private val context: Context) {
         val AUTO_PLAY_ON_LAUNCH = booleanPreferencesKey("auto_play_on_launch")
         val MIRROR_ALL_NOTIFS = booleanPreferencesKey("mirror_all_notifs")
         val LOCAL_ADB_PORT = intPreferencesKey("local_adb_port")
+        val PEEK_PRESET = stringPreferencesKey("peek_preset")
+        val PEEK_WIDTH = intPreferencesKey("peek_width")
+        val PEEK_QUALITY = intPreferencesKey("peek_quality")
+        val PEEK_FORMAT = stringPreferencesKey("peek_format")
+        val PEEK_GRAYSCALE = booleanPreferencesKey("peek_grayscale")
+        val PEEK_AUTO_INTERVAL = longPreferencesKey("peek_auto_interval_ms")
         val QUICK_APPS = stringPreferencesKey("quick_apps_json")
     }
 
@@ -100,6 +113,12 @@ class AppPreferences(private val context: Context) {
             autoPlayOnLaunch = prefs[Keys.AUTO_PLAY_ON_LAUNCH] ?: true,
             mirrorAllNotifications = prefs[Keys.MIRROR_ALL_NOTIFS] ?: true,
             localAdbPort = (prefs[Keys.LOCAL_ADB_PORT] ?: 5555).coerceIn(1, 65535),
+            peekPreset = prefs[Keys.PEEK_PRESET] ?: "FAST",
+            peekWidth = (prefs[Keys.PEEK_WIDTH] ?: 300).coerceIn(140, 720),
+            peekQuality = (prefs[Keys.PEEK_QUALITY] ?: 35).coerceIn(10, 85),
+            peekFormat = prefs[Keys.PEEK_FORMAT] ?: "WEBP",
+            peekGrayscale = prefs[Keys.PEEK_GRAYSCALE] ?: false,
+            peekAutoIntervalMs = (prefs[Keys.PEEK_AUTO_INTERVAL] ?: 1000L).coerceIn(400L, 5000L),
             quickApps = quickApps
         )
     }
@@ -156,6 +175,24 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setLocalAdbPort(port: Int) {
         context.dataStore.edit { it[Keys.LOCAL_ADB_PORT] = port.coerceIn(1, 65535) }
+    }
+
+    suspend fun setPeekSettings(
+        preset: String,
+        width: Int,
+        quality: Int,
+        format: String,
+        grayscale: Boolean,
+        autoIntervalMs: Long
+    ) {
+        context.dataStore.edit {
+            it[Keys.PEEK_PRESET] = preset
+            it[Keys.PEEK_WIDTH] = width.coerceIn(140, 720)
+            it[Keys.PEEK_QUALITY] = quality.coerceIn(10, 85)
+            it[Keys.PEEK_FORMAT] = format
+            it[Keys.PEEK_GRAYSCALE] = grayscale
+            it[Keys.PEEK_AUTO_INTERVAL] = autoIntervalMs.coerceIn(400L, 5000L)
+        }
     }
 
     suspend fun addQuickApp(entry: QuickAppEntry, currentList: List<QuickAppEntry>) {

@@ -442,15 +442,21 @@ data class MirrorStatusPayload(
 
 @Serializable
 data class PeekCapturePayload(
-    val maxWidth: Int = 360,
-    val quality: Int = 45
+    val maxWidth: Int = 300,
+    val quality: Int = 35,
+    val format: String = "WEBP",
+    val grayscale: Boolean = false,
+    val skipUnchanged: Boolean = false
 )
 
 @Serializable
 data class PeekFramePayload(
-    val base64Jpeg: String,
-    val screenWidth: Int,
-    val screenHeight: Int,
+    val base64Jpeg: String = "",
+    val screenWidth: Int = 1080,
+    val screenHeight: Int = 2340,
+    val sizeBytes: Int = 0,
+    val captureMs: Long = 0L,
+    val unchanged: Boolean = false,
     val timestampMs: Long = 0L
 )
 

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import android.os.Build
 import android.os.IBinder
 import android.os.Process
 import android.os.ResultReceiver
@@ -25,6 +26,9 @@ import java.lang.reflect.Method
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Arrays
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -46,6 +50,12 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
 
     @Volatile
     private var lastError: String = ""
+
+    @Volatile
+    private var lastPeekHash: Int = 0
+
+    @Volatile
+    private var lastPeekSignature: String = ""
 
     @Volatile
     private var lastStatus: String = "Initialized (UID ${Process.myUid()})"
@@ -464,51 +474,185 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
     override fun getLastError(): String = lastError
 
     override fun captureScreenPeek(maxWidth: Int, quality: Int): String {
-        return try {
-            val safeWidth = maxWidth.coerceIn(240, 720)
-            val safeQuality = quality.coerceIn(20, 80)
+        return captureScreenPeekV2(maxWidth, quality, "WEBP", false, false)
+    }
 
+    override fun captureScreenPeekV2(
+        maxWidth: Int,
+        quality: Int,
+        format: String,
+        grayscale: Boolean,
+        skipUnchanged: Boolean
+    ): String {
+        val startedMs = System.currentTimeMillis()
+        return try {
+            val safeWidth = maxWidth.coerceIn(140, 720)
+            val safeQuality = quality.coerceIn(10, 85)
+            val useWebp = !format.equals("JPEG", ignoreCase = true)
+
+            // Fast path: raw RGBA `screencap` skips slow PNG encode + PNG decode on Redmi!
+            val captured = captureRawScaledBitmap(safeWidth, grayscale)
+                ?: capturePngFallbackBitmap(safeWidth, grayscale)
+                ?: run {
+                    lastError = "screencap returned empty/undecodable frame"
+                    return ""
+                }
+
+            val origW = captured.first
+            val origH = captured.second
+            val bmp = captured.third
+
+            val outStream = ByteArrayOutputStream()
+            val compressFormat = if (useWebp) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    @Suppress("DEPRECATION")
+                    Bitmap.CompressFormat.WEBP
+                }
+            } else {
+                Bitmap.CompressFormat.JPEG
+            }
+            bmp.compress(compressFormat, safeQuality, outStream)
+            bmp.recycle()
+
+            val compressed = outStream.toByteArray()
+            val elapsedMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+            val hash = Arrays.hashCode(compressed)
+            val sig = "$safeWidth|$safeQuality|$useWebp|$grayscale|${compressed.size}"
+            if (skipUnchanged && hash == lastPeekHash && sig == lastPeekSignature) {
+                lastError = ""
+                return "UNCHANGED|$origW|$origH|${compressed.size}|$elapsedMs"
+            }
+            lastPeekHash = hash
+            lastPeekSignature = sig
+
+            val b64 = Base64.encodeToString(compressed, Base64.NO_WRAP)
+            lastError = ""
+            "$origW|$origH|${compressed.size}|$elapsedMs|$b64"
+        } catch (e: Throwable) {
+            lastError = "${e.javaClass.simpleName}: ${e.message}"
+            ""
+        }
+    }
+
+    private fun captureRawScaledBitmap(targetMaxWidth: Int, grayscale: Boolean): Triple<Int, Int, Bitmap>? {
+        return runCatching {
+            val proc = ProcessBuilder("screencap").start()
+            val baos = ByteArrayOutputStream(8 * 1024 * 1024)
+            val buf = ByteArray(64 * 1024)
+            proc.inputStream.use { inp ->
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    baos.write(buf, 0, n)
+                }
+            }
+            if (!proc.waitFor(4, TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                return null
+            }
+            val raw = baos.toByteArray()
+            if (raw.size < 16) return null
+
+            val hdr = ByteBuffer.wrap(raw, 0, 12).order(ByteOrder.LITTLE_ENDIAN)
+            val w = hdr.int
+            val h = hdr.int
+            val fmt = hdr.int
+            if (w !in 100..5000 || h !in 100..5000) return null
+            if (fmt != 1 && fmt != 2 && fmt != 5) return null // RGBA_8888 / RGBX_8888 / BGRA_8888
+
+            val pixelBytes = w * h * 4
+            val offset = when (raw.size) {
+                12 + pixelBytes -> 12
+                16 + pixelBytes -> 16 // Android 10/11 optional colorspace uint32
+                else -> return null
+            }
+
+            val scale = (targetMaxWidth.toFloat() / w.toFloat()).coerceAtMost(1f)
+            val dstW = (w * scale).toInt().coerceAtLeast(1)
+            val dstH = (h * scale).toInt().coerceAtLeast(1)
+            val outPixels = IntArray(dstW * dstH)
+            val bgra = (fmt == 5)
+
+            // Direct downsampling straight into tiny IntArray (30x less RAM & zero PNG overhead!)
+            for (dy in 0 until dstH) {
+                val sy = (dy.toLong() * h / dstH).toInt().coerceIn(0, h - 1)
+                val rowOff = offset + sy * w * 4
+                val dstRow = dy * dstW
+                for (dx in 0 until dstW) {
+                    val sx = (dx.toLong() * w / dstW).toInt().coerceIn(0, w - 1)
+                    val idx = rowOff + sx * 4
+                    val c0 = raw[idx].toInt() and 0xFF
+                    val c1 = raw[idx + 1].toInt() and 0xFF
+                    val c2 = raw[idx + 2].toInt() and 0xFF
+                    val r = if (bgra) c2 else c0
+                    val g = c1
+                    val b = if (bgra) c0 else c2
+                    outPixels[dstRow + dx] = if (grayscale) {
+                        val lum = (r * 77 + g * 150 + b * 29) ushr 8
+                        (0xFF shl 24) or (lum shl 16) or (lum shl 8) or lum
+                    } else {
+                        (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    }
+                }
+            }
+
+            val bmp = Bitmap.createBitmap(outPixels, dstW, dstH, Bitmap.Config.ARGB_8888)
+            Triple(w, h, bmp)
+        }.getOrNull()
+    }
+
+    private fun capturePngFallbackBitmap(targetMaxWidth: Int, grayscale: Boolean): Triple<Int, Int, Bitmap>? {
+        return runCatching {
             val proc = ProcessBuilder("screencap", "-p").start()
-            val baosPng = ByteArrayOutputStream()
+            val baos = ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)
             proc.inputStream.use { inp ->
                 while (true) {
                     val n = inp.read(buf)
                     if (n <= 0) break
-                    baosPng.write(buf, 0, n)
+                    baos.write(buf, 0, n)
                 }
             }
             proc.waitFor(5, TimeUnit.SECONDS)
-            val pngBytes = baosPng.toByteArray()
-            if (pngBytes.isEmpty()) {
-                lastError = "screencap returned empty output"
-                return ""
-            }
+            val pngBytes = baos.toByteArray()
+            if (pngBytes.isEmpty()) return null
 
-            val full = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
-                ?: run {
-                    lastError = "Failed to decode screencap PNG"
-                    return ""
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size, bounds)
+            val origW = bounds.outWidth
+            val origH = bounds.outHeight
+            if (origW <= 0 || origH <= 0) return null
+
+            var sample = 1
+            while (origW / (sample * 2) >= targetMaxWidth) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size, opts) ?: return null
+
+            val scale = (targetMaxWidth.toFloat() / decoded.width.toFloat()).coerceAtMost(1f)
+            val dstW = (decoded.width * scale).toInt().coerceAtLeast(1)
+            val dstH = (decoded.height * scale).toInt().coerceAtLeast(1)
+            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(decoded, dstW, dstH, true) else decoded
+            if (scaled !== decoded) decoded.recycle()
+
+            if (!grayscale) {
+                Triple(origW, origH, scaled)
+            } else {
+                val px = IntArray(dstW * dstH)
+                scaled.getPixels(px, 0, dstW, 0, 0, dstW, dstH)
+                scaled.recycle()
+                for (i in px.indices) {
+                    val c = px[i]
+                    val r = (c shr 16) and 0xFF
+                    val g = (c shr 8) and 0xFF
+                    val b = c and 0xFF
+                    val lum = (r * 77 + g * 150 + b * 29) ushr 8
+                    px[i] = (0xFF shl 24) or (lum shl 16) or (lum shl 8) or lum
                 }
-            val origW = full.width
-            val origH = full.height
-            val scale = (safeWidth.toFloat() / origW.toFloat()).coerceAtMost(1f)
-            val targetW = (origW * scale).toInt().coerceAtLeast(1)
-            val targetH = (origH * scale).toInt().coerceAtLeast(1)
-            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(full, targetW, targetH, true) else full
-
-            val outJpeg = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, safeQuality, outJpeg)
-            if (scaled !== full) scaled.recycle()
-            full.recycle()
-
-            val b64 = Base64.encodeToString(outJpeg.toByteArray(), Base64.NO_WRAP)
-            lastError = ""
-            "$origW|$origH|$b64"
-        } catch (e: Throwable) {
-            lastError = "${e.javaClass.simpleName}: ${e.message}"
-            ""
-        }
+                Triple(origW, origH, Bitmap.createBitmap(px, dstW, dstH, Bitmap.Config.ARGB_8888))
+            }
+        }.getOrNull()
     }
 
     override fun dumpUiElements(): String {

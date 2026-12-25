@@ -183,7 +183,16 @@ fun ControllerScaffold(
         BluetoothPeekScreen(
             peekFrame = peekFrame,
             peekUiElements = peekUiElements,
-            onCapture = { w, q -> controller.capturePeek(w, q) },
+            preset = settings.peekPreset,
+            peekWidth = settings.peekWidth,
+            peekQuality = settings.peekQuality,
+            peekFormat = settings.peekFormat,
+            peekGrayscale = settings.peekGrayscale,
+            autoIntervalMs = settings.peekAutoIntervalMs,
+            onSaveSettings = { p, w, q, f, g, intMs ->
+                scope.launch { app.preferences.setPeekSettings(p, w, q, f, g, intMs) }
+            },
+            onCapture = { w, q, f, g, skip -> controller.capturePeek(w, q, f, g, skip) },
             onDumpUi = { controller.dumpPeekUi() },
             onTap = { x, y -> controller.sendPeekTap(x, y) },
             onSwipe = { x1, y1, x2, y2, dur -> controller.sendPeekSwipe(x1, y1, x2, y2, dur) },

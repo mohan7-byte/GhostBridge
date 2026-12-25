@@ -383,9 +383,16 @@ class ShizukuManager {
         }
     }
 
-    suspend fun captureScreenPeek(maxWidth: Int, quality: Int): String = withContext(Dispatchers.IO) {
+    suspend fun captureScreenPeek(
+        maxWidth: Int,
+        quality: Int,
+        format: String = "WEBP",
+        grayscale: Boolean = false,
+        skipUnchanged: Boolean = false
+    ): String = withContext(Dispatchers.IO) {
         val svc = userService ?: return@withContext ""
-        runCatching { svc.captureScreenPeek(maxWidth, quality).orEmpty() }.getOrDefault("")
+        runCatching { svc.captureScreenPeekV2(maxWidth, quality, format, grayscale, skipUnchanged).orEmpty() }
+            .getOrDefault("")
     }
 
     suspend fun dumpUiElements(): String = withContext(Dispatchers.IO) {

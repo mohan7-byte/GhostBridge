@@ -591,17 +591,43 @@ class HostForegroundService : Service() {
                 val req = runCatching { BridgeJson.decodePayload<PeekCapturePayload>(envelope) }.getOrNull()
                     ?: PeekCapturePayload()
                 scope.launch(Dispatchers.IO) {
-                    val raw = app.shizukuManager.captureScreenPeek(req.maxWidth, req.quality)
-                    if (raw.contains("|")) {
-                        val parts = raw.split("|", limit = 3)
-                        if (parts.size == 3 && parts[2].isNotEmpty()) {
+                    val raw = app.shizukuManager.captureScreenPeek(
+                        maxWidth = req.maxWidth,
+                        quality = req.quality,
+                        format = req.format,
+                        grayscale = req.grayscale,
+                        skipUnchanged = req.skipUnchanged
+                    )
+                    if (raw.startsWith("UNCHANGED|")) {
+                        val parts = raw.split("|")
+                        btServer.send(
+                            BridgeJson.envelope(
+                                MessageType.PEEK_FRAME,
+                                PeekFramePayload(
+                                    base64Jpeg = "",
+                                    screenWidth = parts.getOrNull(1)?.toIntOrNull() ?: 1080,
+                                    screenHeight = parts.getOrNull(2)?.toIntOrNull() ?: 2340,
+                                    sizeBytes = parts.getOrNull(3)?.toIntOrNull() ?: 0,
+                                    captureMs = parts.getOrNull(4)?.toLongOrNull() ?: 0L,
+                                    unchanged = true,
+                                    timestampMs = System.currentTimeMillis()
+                                ),
+                                id = envelope.id
+                            )
+                        )
+                    } else if (raw.contains("|")) {
+                        val parts = raw.split("|", limit = 5)
+                        if (parts.size == 5 && parts[4].isNotEmpty()) {
                             btServer.send(
                                 BridgeJson.envelope(
                                     MessageType.PEEK_FRAME,
                                     PeekFramePayload(
-                                        base64Jpeg = parts[2],
+                                        base64Jpeg = parts[4],
                                         screenWidth = parts[0].toIntOrNull() ?: 1080,
                                         screenHeight = parts[1].toIntOrNull() ?: 2340,
+                                        sizeBytes = parts[2].toIntOrNull() ?: 0,
+                                        captureMs = parts[3].toLongOrNull() ?: 0L,
+                                        unchanged = false,
                                         timestampMs = System.currentTimeMillis()
                                     ),
                                     id = envelope.id

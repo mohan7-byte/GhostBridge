@@ -316,8 +316,17 @@ class ControllerManager(
     fun lockPhone() = sendEmpty(MessageType.LOCK_PHONE, "Lock Phone")
 
     // --- Bluetooth Peek Mode (Zero Hotspot) ---
-    fun capturePeek(maxWidth: Int = 360, quality: Int = 45) = sendEnvelope(
-        BridgeJson.envelope(MessageType.PEEK_CAPTURE, PeekCapturePayload(maxWidth, quality)),
+    fun capturePeek(
+        maxWidth: Int = latestSettings.peekWidth,
+        quality: Int = latestSettings.peekQuality,
+        format: String = latestSettings.peekFormat,
+        grayscale: Boolean = latestSettings.peekGrayscale,
+        skipUnchanged: Boolean = false
+    ) = sendEnvelope(
+        BridgeJson.envelope(
+            MessageType.PEEK_CAPTURE,
+            PeekCapturePayload(maxWidth, quality, format, grayscale, skipUnchanged)
+        ),
         "BT Peek capture"
     )
 
@@ -579,7 +588,17 @@ class ControllerManager(
 
             MessageType.PEEK_FRAME -> {
                 val frame = runCatching { BridgeJson.decodePayload<PeekFramePayload>(envelope) }.getOrNull() ?: return
-                _peekFrame.value = frame
+                if (frame.unchanged && _peekFrame.value != null) {
+                    // Preserve last decoded bitmap, just refresh capture stats!
+                    _peekFrame.value = _peekFrame.value?.copy(
+                        sizeBytes = frame.sizeBytes,
+                        captureMs = frame.captureMs,
+                        unchanged = true,
+                        timestampMs = frame.timestampMs
+                    )
+                } else if (frame.base64Jpeg.isNotEmpty()) {
+                    _peekFrame.value = frame
+                }
             }
 
             MessageType.PEEK_UI_ELEMENTS -> {
