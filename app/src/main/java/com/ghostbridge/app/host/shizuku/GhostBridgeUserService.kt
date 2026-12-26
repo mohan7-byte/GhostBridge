@@ -39,6 +39,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.system.exitProcess
 
 /**
@@ -63,8 +64,14 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
     @Volatile
     private var lastPeekSignature: String = ""
 
-    // Persistent tiny VirtualDisplay + ImageReader for ~40-100ms live BT Peek (zero screencap spawn!)
+    // Persistent tiny VirtualDisplay + ImageReader for ~15-60ms live BT Peek (zero screencap spawn!)
     private val peekLock = Any()
+    private val frameWaitLock = ReentrantLock()
+    private val frameAvailableCond = frameWaitLock.newCondition()
+
+    @Volatile
+    private var hasNewFrame = false
+
     private var peekDisplayToken: IBinder? = null
     private var peekImageReader: ImageReader? = null
     private var peekHandlerThread: HandlerThread? = null
@@ -73,6 +80,11 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
     private var peekFullW: Int = 0
     private var peekFullH: Int = 0
     private var lastPeekSrcBitmap: Bitmap? = null
+    private var peekPxBuf: IntArray? = null
+    private var peekRowBuf: ByteArray? = null
+    private val peekCompressOut = ByteArrayOutputStream(16 * 1024)
+    private var lastPixelHash: Int = 0
+    private var lastPixelSig: String = ""
     private var virtualDisplayBroken: Boolean = false
 
     @Volatile
@@ -514,17 +526,56 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
         grayscale: Boolean,
         skipUnchanged: Boolean
     ): String {
+        val raw = capturePeekBinary(fullW, fullH, maxWidth, quality, format, grayscale, skipUnchanged, 0)
+            ?: return ""
+        if (raw.size < 13) return ""
+        val buf = ByteBuffer.wrap(raw).order(ByteOrder.BIG_ENDIAN)
+        val flags = buf.get().toInt() and 0xFF
+        val origW = buf.short.toInt() and 0xFFFF
+        val origH = buf.short.toInt() and 0xFFFF
+        val elapsedMs = buf.int.toLong() and 0xFFFFFFFFL
+        val len = buf.int
+        val unchanged = (flags and 1) != 0
+        if (unchanged) {
+            return "UNCHANGED|$origW|$origH|$len|$elapsedMs"
+        }
+        val b64 = Base64.encodeToString(raw, 13, len, Base64.NO_WRAP)
+        return "$origW|$origH|$len|$elapsedMs|$b64"
+    }
+
+    override fun capturePeekBinary(
+        fullW: Int,
+        fullH: Int,
+        maxWidth: Int,
+        quality: Int,
+        format: String,
+        grayscale: Boolean,
+        skipUnchanged: Boolean,
+        waitForFrameMs: Int
+    ): ByteArray? {
         val startedMs = System.currentTimeMillis()
         return try {
             val safeWidth = maxWidth.coerceIn(140, 720)
             val safeQuality = quality.coerceIn(10, 85)
             val useWebp = !format.equals("JPEG", ignoreCase = true)
 
-            // 1. Ultra-fast path: persistent SurfaceControl VirtualDisplay -> GPU-scaled ImageReader (~5-20ms!)
-            var origW = fullW
-            var origH = fullH
+            // Wait event-driven for SurfaceFlinger to publish a new frame when streaming!
+            if (waitForFrameMs > 0 && !virtualDisplayBroken && peekDisplayToken != null && !hasNewFrame) {
+                frameWaitLock.lock()
+                try {
+                    if (!hasNewFrame) {
+                        frameAvailableCond.await(waitForFrameMs.toLong(), TimeUnit.MILLISECONDS)
+                    }
+                } finally {
+                    frameWaitLock.unlock()
+                }
+            }
+
+            var origW = if (fullW > 0) fullW else 1080
+            var origH = if (fullH > 0) fullH else 2340
             var bmp: Bitmap? = null
             var fromVirtualDisplayNoNewFrame = false
+            var visualHash = 0
 
             if (!virtualDisplayBroken && fullW in 200..5000 && fullH in 200..5000) {
                 val scale = (safeWidth.toFloat() / fullW.toFloat()).coerceAtMost(1f)
@@ -535,29 +586,38 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
                 if (vdResult != null) {
                     bmp = vdResult.first
                     fromVirtualDisplayNoNewFrame = vdResult.second
+                    visualHash = vdResult.third
                 }
             }
 
-            if (fromVirtualDisplayNoNewFrame && skipUnchanged && bmp == null && lastPeekSignature.isNotEmpty()) {
+            val sig = "$safeWidth|$safeQuality|$useWebp|$grayscale"
+            if (fromVirtualDisplayNoNewFrame && skipUnchanged && lastPixelSig.isNotEmpty() && sig == lastPixelSig) {
                 val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
-                return "UNCHANGED|$origW|$origH|0|$elapsed"
+                return packPeekBinary(unchanged = true, origW, origH, elapsed, null, 0)
             }
 
-            // 2. Fallback: raw `screencap` -> `screencap -p` if VirtualDisplay is unavailable
+            // Skip expensive WebP encode if sampled pixels are identical to last frame!
+            if (skipUnchanged && !fromVirtualDisplayNoNewFrame && bmp != null && visualHash != 0 &&
+                visualHash == lastPixelHash && sig == lastPixelSig
+            ) {
+                val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+                return packPeekBinary(unchanged = true, origW, origH, elapsed, null, 0)
+            }
+
+            // Fallback: raw `screencap` -> `screencap -p` if VirtualDisplay is unavailable
             val ownsBitmap = bmp == null
             if (bmp == null) {
                 val captured = captureRawScaledBitmap(safeWidth, grayscale)
                     ?: capturePngFallbackBitmap(safeWidth, grayscale)
                     ?: run {
                         lastError = "screencap returned empty/undecodable frame"
-                        return ""
+                        return null
                     }
                 origW = captured.first
                 origH = captured.second
                 bmp = captured.third
             }
 
-            val outStream = ByteArrayOutputStream(8 * 1024)
             val compressFormat = if (useWebp) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     Bitmap.CompressFormat.WEBP_LOSSY
@@ -568,32 +628,60 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
             } else {
                 Bitmap.CompressFormat.JPEG
             }
-            bmp.compress(compressFormat, safeQuality, outStream)
+
+            val compressed: ByteArray
+            val compLen: Int
+            synchronized(peekCompressOut) {
+                peekCompressOut.reset()
+                bmp.compress(compressFormat, safeQuality, peekCompressOut)
+                compressed = peekCompressOut.toByteArray()
+                compLen = compressed.size
+            }
             if (ownsBitmap) bmp.recycle()
 
-            val compressed = outStream.toByteArray()
             val elapsedMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
-            val hash = Arrays.hashCode(compressed)
-            val sig = "$safeWidth|$safeQuality|$useWebp|$grayscale|${compressed.size}"
+            val hash = if (visualHash != 0) visualHash else Arrays.hashCode(compressed)
             if (skipUnchanged && hash == lastPeekHash && sig == lastPeekSignature) {
                 lastError = ""
-                return "UNCHANGED|$origW|$origH|${compressed.size}|$elapsedMs"
+                return packPeekBinary(unchanged = true, origW, origH, elapsedMs, null, 0)
             }
             lastPeekHash = hash
             lastPeekSignature = sig
+            lastPixelHash = visualHash
+            lastPixelSig = sig
 
-            val b64 = Base64.encodeToString(compressed, Base64.NO_WRAP)
-            val modeTag = if (!ownsBitmap) "GPU" else "RAW"
             lastError = ""
-            "$origW|$origH|${compressed.size}|$elapsedMs|$b64"
+            packPeekBinary(unchanged = false, origW, origH, elapsedMs, compressed, compLen)
         } catch (e: Throwable) {
             lastError = "${e.javaClass.simpleName}: ${e.message}"
-            ""
+            null
         }
     }
 
+    private fun packPeekBinary(
+        unchanged: Boolean,
+        origW: Int,
+        origH: Int,
+        elapsedMs: Long,
+        imageBytes: ByteArray?,
+        imageLen: Int
+    ): ByteArray {
+        val len = if (unchanged || imageBytes == null) 0 else imageLen
+        val out = ByteArray(13 + len)
+        val bb = ByteBuffer.wrap(out).order(ByteOrder.BIG_ENDIAN)
+        bb.put(if (unchanged) 1.toByte() else 0.toByte())
+        bb.putShort(origW.coerceIn(0, 65535).toShort())
+        bb.putShort(origH.coerceIn(0, 65535).toShort())
+        bb.putInt(elapsedMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
+        bb.putInt(len)
+        if (len > 0 && imageBytes != null) {
+            System.arraycopy(imageBytes, 0, out, 13, len)
+        }
+        return out
+    }
+
     /**
-     * Returns (bitmap, noNewFrame) or null if VirtualDisplay failed and screencap fallback is needed.
+     * Returns (bitmap, noNewFrame, fastPixelHash) or null if VirtualDisplay failed and fallback is needed.
      */
     private fun grabFromVirtualDisplay(
         fullW: Int,
@@ -601,7 +689,7 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
         dstW: Int,
         dstH: Int,
         grayscale: Boolean
-    ): Pair<Bitmap?, Boolean>? {
+    ): Triple<Bitmap?, Boolean, Int>? {
         synchronized(peekLock) {
             val needRebuild = peekDisplayToken == null || peekImageReader == null ||
                 peekW != dstW || peekH != dstH || peekFullW != fullW || peekFullH != fullH
@@ -617,6 +705,7 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
             }
 
             val reader = peekImageReader ?: return null
+            hasNewFrame = false
             var img = runCatching { reader.acquireLatestImage() }.getOrNull()
 
             // First frame right after creating VirtualDisplay takes ~20-120ms to arrive
@@ -636,9 +725,14 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
                     val pixelStride = plane.pixelStride
                     val rowStride = plane.rowStride
                     val pxCount = dstW * dstH
-                    val outPx = IntArray(pxCount)
+
+                    // Reuse IntArray & row byte buffer to eliminate GC churn during live stream!
+                    val outPx = peekPxBuf?.takeIf { it.size == pxCount }
+                        ?: IntArray(pxCount).also { peekPxBuf = it }
+                    val rowBytes = peekRowBuf?.takeIf { it.size >= rowStride }
+                        ?: ByteArray(rowStride).also { peekRowBuf = it }
+
                     buffer.rewind()
-                    val rowBytes = ByteArray(rowStride)
                     for (y in 0 until dstH) {
                         buffer.get(rowBytes, 0, minOf(rowStride, buffer.remaining()))
                         val dstRow = y * dstW
@@ -655,10 +749,27 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
                             }
                         }
                     }
-                    val nextBmp = Bitmap.createBitmap(outPx, dstW, dstH, Bitmap.Config.ARGB_8888)
-                    lastPeekSrcBitmap?.recycle()
-                    lastPeekSrcBitmap = nextBmp
-                    return nextBmp to false
+
+                    // Fast 256-sample visual hash (< 0.05ms) to skip encoding unchanged frames!
+                    val step = (pxCount / 256).coerceAtLeast(1)
+                    var sampleHash = 17
+                    var i = 0
+                    while (i < pxCount) {
+                        sampleHash = sampleHash * 31 + outPx[i]
+                        i += step
+                    }
+
+                    // Reuse mutable Bitmap instead of reallocating per frame!
+                    var targetBmp = lastPeekSrcBitmap
+                    if (targetBmp == null || targetBmp.isRecycled ||
+                        targetBmp.width != dstW || targetBmp.height != dstH
+                    ) {
+                        targetBmp?.recycle()
+                        targetBmp = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+                        lastPeekSrcBitmap = targetBmp
+                    }
+                    targetBmp.setPixels(outPx, 0, dstW, 0, 0, dstW, dstH)
+                    return Triple(targetBmp, false, sampleHash)
                 } catch (_: Throwable) {
                     return null
                 } finally {
@@ -666,10 +777,10 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
                 }
             }
 
-            // No fresh redraw since last grab — return cached bitmap (or signal unchanged)
+            // No fresh redraw since last grab — return cached bitmap + signal unchanged
             val cached = lastPeekSrcBitmap
             if (cached != null && !cached.isRecycled) {
-                return cached to true
+                return Triple(cached, true, lastPixelHash)
             }
             return null
         }
@@ -695,6 +806,18 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
 
         val ht = HandlerThread("gb_peek_reader").apply { start() }
         val reader = ImageReader.newInstance(dstW, dstH, PixelFormat.RGBA_8888, 2)
+        reader.setOnImageAvailableListener(
+            {
+                frameWaitLock.lock()
+                try {
+                    hasNewFrame = true
+                    frameAvailableCond.signalAll()
+                } finally {
+                    frameWaitLock.unlock()
+                }
+            },
+            Handler(ht.looper)
+        )
         // Use non-secure virtual display (false) so no privileged secure-capture warning fires
         val token = createDisplay.invoke(null, "gb_peek", false) as? IBinder ?: run {
             reader.close()
@@ -718,6 +841,7 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
         peekH = dstH
         peekFullW = fullW
         peekFullH = fullH
+        hasNewFrame = false
         return true
     }
 
@@ -727,10 +851,19 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
             virtualDisplayBroken = false
             lastPeekHash = 0
             lastPeekSignature = ""
+            lastPixelHash = 0
+            lastPixelSig = ""
         }
     }
 
     private fun stopPeekDisplayLocked() {
+        frameWaitLock.lock()
+        try {
+            hasNewFrame = false
+            frameAvailableCond.signalAll()
+        } finally {
+            frameWaitLock.unlock()
+        }
         val token = peekDisplayToken
         peekDisplayToken = null
         if (token != null) {
@@ -746,6 +879,8 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
         peekHandlerThread = null
         lastPeekSrcBitmap?.recycle()
         lastPeekSrcBitmap = null
+        peekPxBuf = null
+        peekRowBuf = null
         peekW = 0
         peekH = 0
         peekFullW = 0

@@ -120,8 +120,8 @@ fun HomeTab(
         // Live Telemetry Pills
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             StatusPill(
                 icon = if (isConnected) Icons.Rounded.BluetoothConnected else Icons.Rounded.Bluetooth,
@@ -265,13 +265,21 @@ fun HomeTab(
                         Text(
                             text = when (mirrorStatus.phase) {
                                 MirrorPhase.ENABLING_HOTSPOT -> "Enabling Hotspot..."
-                                MirrorPhase.STARTING_SCRCPY -> "Starting scrcpy-server v3.1..."
+                                MirrorPhase.STARTING_SCRCPY -> mirrorStatus.message.ifBlank { "Starting scrcpy-server v3.1..." }
                                 MirrorPhase.READY -> "Ready at ${mirrorStatus.hostIp}:${mirrorStatus.port}"
                                 MirrorPhase.ERROR -> "Last error: ${mirrorStatus.message}"
-                                else -> "BT Peek (no Hotspot) or Full Mirror ($mirrorQualityLabel)"
+                                else -> if (telemetry.hotspotEnabled) {
+                                    "Hotspot ON • Instant Full Mirror ($mirrorQualityLabel)"
+                                } else {
+                                    "BT Peek (no Hotspot) or Full Mirror ($mirrorQualityLabel)"
+                                }
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = GhostColors.TextSecondary
+                            color = if (telemetry.hotspotEnabled && mirrorStatus.phase == MirrorPhase.IDLE) {
+                                GhostColors.Secondary
+                            } else {
+                                GhostColors.TextSecondary
+                            }
                         )
                     }
                     if (isConnected) {
@@ -478,9 +486,9 @@ fun HomeTab(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = when {
-                            isFullyLocked -> "Redmi Locked ✓ (Tap to Sleep)"
+                            isFullyLocked -> "Redmi Asleep & Locked ✓"
                             telemetry.keyguardLocked -> "Locked (Awake) • Tap to Sleep"
-                            else -> "Lock Redmi (Screen Unlocked)"
+                            else -> "Lock Redmi (Unlocked)"
                         }
                     )
                 }
@@ -590,10 +598,17 @@ fun HomeTab(
         if (isConnected) {
             OutlinedButton(
                 onClick = onDisconnectClick,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, GhostColors.Border.copy(alpha = 0.45f))
             ) {
-                Text("Disconnect Bluetooth", color = GhostColors.TextSecondary)
+                Text(
+                    "Disconnect Bluetooth",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = GhostColors.TextSecondary.copy(alpha = 0.8f)
+                )
             }
         }
 
@@ -613,11 +628,11 @@ private fun StatusPill(
         border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(5.dp))
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(13.dp))
+            Spacer(Modifier.width(4.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,

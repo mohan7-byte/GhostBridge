@@ -10,6 +10,7 @@ import com.ghostbridge.app.data.log.DiagnosticLog
 import com.ghostbridge.app.data.model.BridgeEnvelope
 import com.ghostbridge.app.data.model.ConnectionState
 import com.ghostbridge.app.data.model.ConnectionStatus
+import com.ghostbridge.app.data.model.PeekBinaryFrame
 import com.ghostbridge.app.ui.permissions.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +39,9 @@ class HostBluetoothServer(
 
     private val _incoming = MutableSharedFlow<BridgeEnvelope>(extraBufferCapacity = 64)
     val incoming: SharedFlow<BridgeEnvelope> = _incoming.asSharedFlow()
+
+    private val _peekAcks = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
+    val peekAcks: SharedFlow<Unit> = _peekAcks.asSharedFlow()
 
     @Volatile
     private var serverSocket: BluetoothServerSocket? = null
@@ -129,8 +133,11 @@ class HostBluetoothServer(
 
         try {
             while (currentCoroutineContext().isActive && transport.isConnected) {
-                val env = transport.readNext() ?: break
-                _incoming.emit(env)
+                when (val ev = transport.readNextEvent() ?: break) {
+                    is TransportEvent.Json -> _incoming.emit(ev.envelope)
+                    TransportEvent.PeekAck -> _peekAcks.tryEmit(Unit)
+                    is TransportEvent.PeekFrame -> Unit
+                }
             }
         } catch (e: Exception) {
             DiagnosticLog.info(tag, "Client disconnected: ${e.message ?: "stream closed"}")
@@ -149,6 +156,10 @@ class HostBluetoothServer(
 
     suspend fun send(envelope: BridgeEnvelope): Boolean {
         return activeTransport?.send(envelope) ?: false
+    }
+
+    suspend fun sendBinaryPeekFrame(frame: PeekBinaryFrame): Boolean {
+        return activeTransport?.sendBinaryPeekFrame(frame) ?: false
     }
 
     fun stop() {

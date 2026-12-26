@@ -106,6 +106,7 @@ object MessageType {
     // Bluetooth Peek Mode + Text/UI Dump Control (Zero Hotspot)
     const val PEEK_CAPTURE = "PEEK_CAPTURE"
     const val PEEK_FRAME = "PEEK_FRAME"
+    const val PEEK_START_STREAM = "PEEK_START_STREAM"
     const val PEEK_TAP = "PEEK_TAP"
     const val PEEK_SWIPE = "PEEK_SWIPE"
     const val PEEK_TEXT = "PEEK_TEXT"
@@ -428,6 +429,11 @@ data class StartMirrorPayload(
 )
 
 @Serializable
+data class StopMirrorPayload(
+    val stopHotspot: Boolean = false
+)
+
+@Serializable
 data class MirrorStatusPayload(
     val phase: MirrorPhase = MirrorPhase.IDLE,
     val message: String = "",
@@ -453,6 +459,15 @@ data class PeekCapturePayload(
 )
 
 @Serializable
+data class PeekStreamPayload(
+    val maxWidth: Int = 300,
+    val quality: Int = 10,
+    val format: String = "WEBP",
+    val grayscale: Boolean = false,
+    val minIntervalMs: Long = 140L
+)
+
+@Serializable
 data class PeekFramePayload(
     val base64Jpeg: String = "",
     val screenWidth: Int = 1080,
@@ -461,6 +476,19 @@ data class PeekFramePayload(
     val captureMs: Long = 0L,
     val unchanged: Boolean = false,
     val timestampMs: Long = 0L
+)
+
+/**
+ * Raw binary Peek frame transported without Base64 (+33% faster over Bluetooth SPP).
+ */
+class PeekBinaryFrame(
+    val imageBytes: ByteArray,
+    val screenWidth: Int,
+    val screenHeight: Int,
+    val sizeBytes: Int,
+    val captureMs: Long,
+    val unchanged: Boolean,
+    val timestampMs: Long = System.currentTimeMillis()
 )
 
 @Serializable

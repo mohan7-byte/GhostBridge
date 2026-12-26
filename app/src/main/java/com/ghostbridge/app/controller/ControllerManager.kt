@@ -3,6 +3,8 @@ package com.ghostbridge.app.controller
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.os.SystemClock
 import com.ghostbridge.app.data.bluetooth.ControllerBluetoothClient
 import com.ghostbridge.app.data.log.DiagnosticLog
 import com.ghostbridge.app.data.model.AlertEventPayload
@@ -46,9 +48,11 @@ import com.ghostbridge.app.data.model.MirrorPhase
 import com.ghostbridge.app.data.model.MirrorStatusPayload
 import com.ghostbridge.app.data.model.NotificationActionPayload
 import com.ghostbridge.app.data.model.NotificationDismissPayload
+import com.ghostbridge.app.data.model.PeekBinaryFrame
 import com.ghostbridge.app.data.model.PeekCapturePayload
 import com.ghostbridge.app.data.model.PeekFramePayload
 import com.ghostbridge.app.data.model.PeekKeycodePayload
+import com.ghostbridge.app.data.model.PeekStreamPayload
 import com.ghostbridge.app.data.model.PeekSwipePayload
 import com.ghostbridge.app.data.model.PeekTapPayload
 import com.ghostbridge.app.data.model.PeekTextPayload
@@ -60,6 +64,7 @@ import com.ghostbridge.app.data.model.SmsInboxResultPayload
 import com.ghostbridge.app.data.model.SmsMessageEntry
 import com.ghostbridge.app.data.model.SmsQueryPayload
 import com.ghostbridge.app.data.model.StartMirrorPayload
+import com.ghostbridge.app.data.model.StopMirrorPayload
 import com.ghostbridge.app.data.model.VolumePayload
 import com.ghostbridge.app.data.prefs.AppPreferences
 import com.ghostbridge.app.data.prefs.UserSettings
@@ -86,6 +91,7 @@ class ControllerManager(
     private val batteryAlerts = BatteryAlertNotifier(context)
     private val alertNotifier = AlertNotifier(context)
     private val mediaNotifier = MediaNotificationController(context)
+    private val callNotifier = CallNotifier(context)
 
     val connectionState: StateFlow<ConnectionState> = btClient.connectionState
 
@@ -94,6 +100,22 @@ class ControllerManager(
 
     private val _mediaState = MutableStateFlow(MediaState())
     val mediaState: StateFlow<MediaState> = _mediaState.asStateFlow()
+
+    // Local Samsung elapsedRealtime anchor prevents seekbar jumps from cross-phone clock skew!
+    private val _mediaAnchorElapsedMs = MutableStateFlow(0L)
+    val mediaAnchorElapsedMs: StateFlow<Long> = _mediaAnchorElapsedMs.asStateFlow()
+
+    private val _mediaArtBitmap = MutableStateFlow<Bitmap?>(null)
+    val mediaArtBitmap: StateFlow<Bitmap?> = _mediaArtBitmap.asStateFlow()
+
+    @Volatile
+    private var seekHoldUntilElapsedMs = 0L
+
+    @Volatile
+    private var lastSeekTargetMs = 0L
+
+    @Volatile
+    private var lastMediaTrackKey = ""
 
     // Milestone 2: Calling & Alerts
     private val _callState = MutableStateFlow(CallStatePayload())
@@ -115,9 +137,9 @@ class ControllerManager(
     private val _mirrorStatus = MutableStateFlow(MirrorStatusPayload())
     val mirrorStatus: StateFlow<MirrorStatusPayload> = _mirrorStatus.asStateFlow()
 
-    // Bluetooth Peek Mode + Text/UI Control
-    private val _peekFrame = MutableStateFlow<PeekFramePayload?>(null)
-    val peekFrame: StateFlow<PeekFramePayload?> = _peekFrame.asStateFlow()
+    // Bluetooth Peek Mode + Text/UI Control (Binary zero-Base64!)
+    private val _peekBinaryFrame = MutableStateFlow<PeekBinaryFrame?>(null)
+    val peekBinaryFrame: StateFlow<PeekBinaryFrame?> = _peekBinaryFrame.asStateFlow()
 
     private val _peekUiElements = MutableStateFlow<PeekUiElementsPayload?>(null)
     val peekUiElements: StateFlow<PeekUiElementsPayload?> = _peekUiElements.asStateFlow()
@@ -153,6 +175,27 @@ class ControllerManager(
                     .onFailure { DiagnosticLog.error(tag, "Incoming ${envelope.type} error", it) }
             }
         }
+        scope.launch {
+            btClient.incomingPeekFrames.collect { frame ->
+                if (frame.unchanged) {
+                    val prev = _peekBinaryFrame.value
+                    if (prev != null) {
+                        _peekBinaryFrame.value = PeekBinaryFrame(
+                            imageBytes = prev.imageBytes,
+                            screenWidth = frame.screenWidth,
+                            screenHeight = frame.screenHeight,
+                            sizeBytes = prev.sizeBytes,
+                            captureMs = frame.captureMs,
+                            unchanged = true,
+                            timestampMs = frame.timestampMs
+                        )
+                    }
+                } else if (frame.imageBytes.isNotEmpty()) {
+                    _peekBinaryFrame.value = frame
+                }
+                btClient.sendPeekAck()
+            }
+        }
     }
 
     fun getPairedDevices(): List<BluetoothDeviceInfo> = btClient.getPairedDevices()
@@ -184,6 +227,7 @@ class ControllerManager(
 
     fun disconnect() {
         mediaNotifier.cancel()
+        callNotifier.cancelAll()
         btClient.disconnect()
     }
 
@@ -207,10 +251,17 @@ class ControllerManager(
         "Media control"
     )
 
-    fun seekMedia(positionMs: Long) = sendEnvelope(
-        BridgeJson.envelope(MessageType.MEDIA_SEEK, MediaSeekPayload(positionMs)),
-        "Media seek"
-    )
+    fun seekMedia(positionMs: Long) {
+        val clamped = positionMs.coerceAtLeast(0L)
+        lastSeekTargetMs = clamped
+        seekHoldUntilElapsedMs = SystemClock.elapsedRealtime() + 1_600L
+        _mediaState.value = _mediaState.value.copy(positionMs = clamped)
+        _mediaAnchorElapsedMs.value = SystemClock.elapsedRealtime()
+        sendEnvelope(
+            BridgeJson.envelope(MessageType.MEDIA_SEEK, MediaSeekPayload(clamped)),
+            "Media seek"
+        )
+    }
 
     fun setMediaVolume(volume: Int) {
         _mediaState.value = _mediaState.value.copy(volume = volume)
@@ -333,6 +384,20 @@ class ControllerManager(
         "BT Peek capture"
     )
 
+    fun startPeekStream(
+        maxWidth: Int = latestSettings.peekWidth,
+        quality: Int = latestSettings.peekQuality,
+        format: String = latestSettings.peekFormat,
+        grayscale: Boolean = latestSettings.peekGrayscale,
+        minIntervalMs: Long = latestSettings.peekAutoIntervalMs
+    ) = sendEnvelope(
+        BridgeJson.envelope(
+            MessageType.PEEK_START_STREAM,
+            PeekStreamPayload(maxWidth, quality, format, grayscale, minIntervalMs)
+        ),
+        "BT Peek live stream"
+    )
+
     fun dumpPeekUi() = sendEmpty(MessageType.PEEK_DUMP_UI, "Screen text dump")
 
     fun stopPeek() = sendEmpty(MessageType.PEEK_STOP, "Stop BT Peek")
@@ -405,9 +470,11 @@ class ControllerManager(
         when (action) {
             CallActionType.TOGGLE_MUTE -> {
                 _callState.value = _callState.value.copy(isMuted = !_callState.value.isMuted)
+                callNotifier.update(_callState.value)
             }
             CallActionType.TOGGLE_SPEAKER -> {
                 _callState.value = _callState.value.copy(isSpeakerOn = !_callState.value.isSpeakerOn)
+                callNotifier.update(_callState.value)
             }
             CallActionType.REJECT_OR_END -> {
                 // Keep state until Host confirms or user taps Dismiss X
@@ -422,6 +489,7 @@ class ControllerManager(
 
     fun dismissCallOverlay() {
         _callState.value = CallStatePayload()
+        callNotifier.cancelAll()
     }
 
     // --- Alerts & SMS Inbox & 1:1 Notification Sync ---
@@ -435,6 +503,10 @@ class ControllerManager(
     )
 
     fun dismissRemoteNotification(notifKey: String) {
+        if (notifKey.isNotBlank()) {
+            alertNotifier.cancelByRemoteKey(notifKey)
+            _alerts.update { list -> list.filterNot { it.notifKey == notifKey } }
+        }
         sendEnvelope(
             BridgeJson.envelope(MessageType.NOTIFICATION_DISMISS, NotificationDismissPayload(notifKey)),
             "Dismiss notification"
@@ -484,9 +556,15 @@ class ControllerManager(
         )
     }
 
-    fun stopMirror() {
-        sendEmpty(MessageType.STOP_MIRROR, "Stop Mirror")
-        _mirrorStatus.value = MirrorStatusPayload(phase = MirrorPhase.IDLE, message = "Mirror stopped")
+    fun stopMirror(stopHotspot: Boolean = latestSettings.autoStopHotspotOnMirrorExit) {
+        sendEnvelope(
+            BridgeJson.envelope(MessageType.STOP_MIRROR, StopMirrorPayload(stopHotspot = stopHotspot)),
+            "Stop Mirror"
+        )
+        _mirrorStatus.value = MirrorStatusPayload(
+            phase = MirrorPhase.IDLE,
+            message = if (stopHotspot) "Mirror stopped • Hotspot OFF" else "Mirror stopped • Hotspot kept ON"
+        )
     }
 
     private fun sendEmpty(type: String, label: String) {
@@ -516,15 +594,40 @@ class ControllerManager(
             }
 
             MessageType.MEDIA_STATE -> {
-                val m = runCatching { BridgeJson.decodePayload<MediaState>(envelope) }.getOrNull() ?: return
-                _mediaState.value = m
-                mediaNotifier.updateMedia(m) { action -> sendMediaControl(action) }
+                val raw = runCatching { BridgeJson.decodePayload<MediaState>(envelope) }.getOrNull() ?: return
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val trackKey = "${raw.packageName}|${raw.title}|${raw.artist}"
+                val trackChanged = trackKey != lastMediaTrackKey
+                if (trackChanged) {
+                    lastMediaTrackKey = trackKey
+                    seekHoldUntilElapsedMs = 0L
+                    if (raw.albumArtHash.isEmpty()) {
+                        _mediaArtBitmap.value = null
+                    }
+                }
+                // Guard seekbar against stale host position echo right after user scrubs
+                val stabilized = if (!trackChanged && nowElapsed < seekHoldUntilElapsedMs &&
+                    kotlin.math.abs(raw.positionMs - lastSeekTargetMs) > 1_200L
+                ) {
+                    raw.copy(positionMs = lastSeekTargetMs)
+                } else {
+                    raw
+                }
+                _mediaState.value = stabilized
+                _mediaAnchorElapsedMs.value = nowElapsed
+                mediaNotifier.updateMedia(
+                    state = stabilized,
+                    onAction = { action -> sendMediaControl(action) },
+                    onSeek = { pos -> seekMedia(pos) }
+                )
             }
 
             MessageType.MEDIA_ART -> {
                 val art = runCatching { BridgeJson.decodePayload<MediaArtPayload>(envelope) }.getOrNull() ?: return
-                mediaNotifier.updateArt(art)
-                mediaNotifier.updateMedia(_mediaState.value) { action -> sendMediaControl(action) }
+                val bmp = mediaNotifier.updateArt(art)
+                if (bmp != null) {
+                    _mediaArtBitmap.value = bmp
+                }
             }
 
             MessageType.CLIPBOARD_DATA -> {
@@ -564,6 +667,7 @@ class ControllerManager(
             MessageType.CALL_STATE -> {
                 val state = runCatching { BridgeJson.decodePayload<CallStatePayload>(envelope) }.getOrNull() ?: return
                 _callState.value = state
+                callNotifier.update(state)
             }
 
             MessageType.ALERT_EVENT -> {
@@ -592,17 +696,32 @@ class ControllerManager(
             }
 
             MessageType.PEEK_FRAME -> {
+                // Legacy JSON fallback frame (if ever received from an older Host build)
                 val frame = runCatching { BridgeJson.decodePayload<PeekFramePayload>(envelope) }.getOrNull() ?: return
-                if (frame.unchanged && _peekFrame.value != null) {
-                    // Preserve last decoded bitmap, just refresh capture stats!
-                    _peekFrame.value = _peekFrame.value?.copy(
-                        sizeBytes = frame.sizeBytes,
+                val prev = _peekBinaryFrame.value
+                if (frame.unchanged && prev != null) {
+                    _peekBinaryFrame.value = PeekBinaryFrame(
+                        imageBytes = prev.imageBytes,
+                        screenWidth = frame.screenWidth,
+                        screenHeight = frame.screenHeight,
+                        sizeBytes = prev.sizeBytes,
                         captureMs = frame.captureMs,
                         unchanged = true,
                         timestampMs = frame.timestampMs
                     )
                 } else if (frame.base64Jpeg.isNotEmpty()) {
-                    _peekFrame.value = frame
+                    val bytes = runCatching {
+                        android.util.Base64.decode(frame.base64Jpeg, android.util.Base64.NO_WRAP)
+                    }.getOrNull() ?: return
+                    _peekBinaryFrame.value = PeekBinaryFrame(
+                        imageBytes = bytes,
+                        screenWidth = frame.screenWidth,
+                        screenHeight = frame.screenHeight,
+                        sizeBytes = frame.sizeBytes,
+                        captureMs = frame.captureMs,
+                        unchanged = false,
+                        timestampMs = frame.timestampMs
+                    )
                 }
             }
 

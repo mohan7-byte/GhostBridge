@@ -97,6 +97,7 @@ import kotlinx.coroutines.launch
 fun MirrorScreen(
     mirrorStatus: MirrorStatusPayload,
     useExternalScrcpy: Boolean,
+    autoStopHotspotOnExit: Boolean,
     maxSize: Int,
     maxFps: Int,
     bitRate: Int,
@@ -177,6 +178,7 @@ fun MirrorScreen(
         if (useExternalScrcpy) {
             ExternalScrcpyPanel(
                 mirrorStatus = mirrorStatus,
+                autoStopHotspotOnExit = autoStopHotspotOnExit,
                 onCopyText = onCopyText,
                 onExit = onExit
             )
@@ -555,6 +557,7 @@ private fun MirrorKeyBtn(
 @Composable
 private fun ExternalScrcpyPanel(
     mirrorStatus: MirrorStatusPayload,
+    autoStopHotspotOnExit: Boolean,
     onCopyText: (String, String) -> Unit,
     onExit: () -> Unit
 ) {
@@ -628,7 +631,7 @@ private fun ExternalScrcpyPanel(
                     colors = ButtonDefaults.buttonColors(containerColor = GhostColors.Danger),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Stop Mirror & Turn Off Hotspot")
+                    Text(if (autoStopHotspotOnExit) "Stop Mirror & Turn Off Hotspot" else "Stop Mirror (Keep Hotspot ON)")
                 }
             }
         }

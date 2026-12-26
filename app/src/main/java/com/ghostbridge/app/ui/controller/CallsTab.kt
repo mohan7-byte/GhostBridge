@@ -1,8 +1,10 @@
 package com.ghostbridge.app.ui.controller
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.rounded.CallMade
 import androidx.compose.material.icons.rounded.CallMissed
 import androidx.compose.material.icons.rounded.CallReceived
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
@@ -58,6 +61,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -175,6 +181,7 @@ fun CallsTab(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DialpadView(
     number: String,
@@ -184,6 +191,8 @@ private fun DialpadView(
     onClear: () -> Unit,
     onDial: () -> Unit
 ) {
+    val haptics = LocalHapticFeedback.current
+    val clipboard = LocalClipboardManager.current
     val rows = listOf(
         listOf("1" to "", "2" to "ABC", "3" to "DEF"),
         listOf("4" to "GHI", "5" to "JKL", "6" to "MNO"),
@@ -199,6 +208,7 @@ private fun DialpadView(
         Card(
             shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
+            border = BorderStroke(1.dp, GhostColors.Border.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -217,7 +227,12 @@ private fun DialpadView(
                     textAlign = TextAlign.Center
                 )
                 if (number.isNotEmpty()) {
-                    IconButton(onClick = onBackspace) {
+                    IconButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onBackspace()
+                        }
+                    ) {
                         Icon(
                             Icons.Rounded.Backspace,
                             contentDescription = "Backspace",
@@ -236,11 +251,24 @@ private fun DialpadView(
                 ) {
                     row.forEach { (digit, sub) ->
                         Surface(
-                            onClick = { onAppend(digit) },
                             shape = CircleShape,
                             color = GhostColors.Surface,
                             border = BorderStroke(1.dp, GhostColors.Border.copy(alpha = 0.6f)),
-                            modifier = Modifier.size(72.dp)
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onAppend(digit)
+                                    },
+                                    onLongClick = {
+                                        if (digit == "0") {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onAppend("+")
+                                        }
+                                    }
+                                )
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxSize(),
@@ -270,21 +298,36 @@ private fun DialpadView(
         Spacer(Modifier.height(4.dp))
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
-                onClick = { onAppend("+") },
+                onClick = {
+                    val clip = clipboard.getText()?.text.orEmpty()
+                    val cleaned = clip.filter { it.isDigit() || it in "+*#" }
+                    if (cleaned.isNotEmpty()) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAppend(cleaned)
+                    }
+                },
                 shape = CircleShape,
                 color = GhostColors.SurfaceVariant,
                 modifier = Modifier.size(48.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text("+", fontSize = 22.sp, color = GhostColors.TextPrimary)
+                    Icon(
+                        Icons.Rounded.ContentPaste,
+                        contentDescription = "Paste number",
+                        tint = GhostColors.TextPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
             FilledIconButton(
-                onClick = onDial,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onDial()
+                },
                 enabled = enabled && number.isNotBlank(),
                 modifier = Modifier.size(68.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(
@@ -295,7 +338,10 @@ private fun DialpadView(
                 Icon(Icons.Rounded.Call, contentDescription = "Call on Redmi", modifier = Modifier.size(30.dp))
             }
             Surface(
-                onClick = onClear,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClear()
+                },
                 shape = CircleShape,
                 color = GhostColors.SurfaceVariant,
                 modifier = Modifier.size(48.dp)

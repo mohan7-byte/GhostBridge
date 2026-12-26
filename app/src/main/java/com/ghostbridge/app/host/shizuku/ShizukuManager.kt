@@ -411,6 +411,22 @@ class ShizukuManager {
             .getOrDefault("")
     }
 
+    suspend fun capturePeekBinary(
+        fullW: Int,
+        fullH: Int,
+        maxWidth: Int,
+        quality: Int,
+        format: String = "WEBP",
+        grayscale: Boolean = false,
+        skipUnchanged: Boolean = false,
+        waitForFrameMs: Int = 0
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        val svc = userService ?: return@withContext null
+        runCatching {
+            svc.capturePeekBinary(fullW, fullH, maxWidth, quality, format, grayscale, skipUnchanged, waitForFrameMs)
+        }.getOrNull()
+    }
+
     suspend fun stopPeekDisplay() = withContext(Dispatchers.IO) {
         runCatching { userService?.stopPeekDisplay() }
     }

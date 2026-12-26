@@ -5,6 +5,7 @@ import android.app.RemoteInput
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
@@ -59,8 +60,14 @@ class GhostBridgeNotificationListener : NotificationListenerService() {
         if ((flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
         val extras = notif.extras ?: return
-        // Skip media-style notifications here — Samsung receives a real live MediaStyle notification!
-        if (extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) return
+        // Extract album art fallback from MediaStyle notifications (fixes Metrolist & async art players!),
+        // then skip mirroring it as a regular alert since Samsung renders a live MediaStyle notification.
+        if (extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) {
+            extractMediaArtBitmap(notif, extras)?.let { bmp ->
+                MediaSessionRepository.onMediaNotificationIcon(pkg, bmp)
+            }
+            return
+        }
 
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
@@ -182,6 +189,34 @@ class GhostBridgeNotificationListener : NotificationListenerService() {
             return textLines.takeLast(5).joinToString("\n") { it?.toString().orEmpty() }.trim()
         }
         return extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+    }
+
+    private fun extractMediaArtBitmap(notif: Notification, extras: Bundle): Bitmap? {
+        return runCatching {
+            val largeIcon = notif.getLargeIcon()
+            if (largeIcon != null) {
+                val drawable = largeIcon.loadDrawable(this)
+                if (drawable is BitmapDrawable && drawable.bitmap != null && !drawable.bitmap.isRecycled) {
+                    return@runCatching drawable.bitmap
+                }
+                if (drawable != null) {
+                    val w = drawable.intrinsicWidth.coerceIn(64, 256)
+                    val h = drawable.intrinsicHeight.coerceIn(64, 256)
+                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(bmp)
+                    drawable.setBounds(0, 0, w, h)
+                    drawable.draw(canvas)
+                    return@runCatching bmp
+                }
+            }
+            @Suppress("DEPRECATION")
+            val big = extras.getParcelable<Bitmap>(Notification.EXTRA_LARGE_ICON_BIG)
+            if (big != null && !big.isRecycled) return@runCatching big
+            @Suppress("DEPRECATION")
+            val small = extras.getParcelable<Bitmap>(Notification.EXTRA_LARGE_ICON)
+            if (small != null && !small.isRecycled) return@runCatching small
+            null
+        }.getOrNull()
     }
 
     private fun getOrEncodeAppIcon(pkg: String): String? {

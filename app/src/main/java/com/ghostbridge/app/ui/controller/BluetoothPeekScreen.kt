@@ -1,7 +1,6 @@
 package com.ghostbridge.app.ui.controller
 
 import android.graphics.BitmapFactory
-import android.util.Base64
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -20,11 +19,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
@@ -49,7 +50,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -59,7 +59,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +66,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -77,8 +77,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import com.ghostbridge.app.data.model.PeekFramePayload
+import com.ghostbridge.app.data.model.PeekBinaryFrame
 import com.ghostbridge.app.data.model.PeekUiElementsPayload
+import com.ghostbridge.app.ui.components.GhostSlider
 import com.ghostbridge.app.ui.theme.GhostColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -86,7 +87,7 @@ import kotlin.math.roundToInt
 
 private enum class PeekMode(val label: String) {
     IMAGE("Peek"),
-    TEXT("Text UI")
+    TEXT("Text")
 }
 
 private data class PeekPresetSpec(
@@ -100,19 +101,21 @@ private data class PeekPresetSpec(
 
 private val PEEK_PRESETS = listOf(
     PeekPresetSpec("ULTRA", "Ultra (2-4KB)", 190, 22, "WEBP", true),
+    PeekPresetSpec("LIVE", "Live Sweet (6KB)", 300, 10, "WEBP", false),
     PeekPresetSpec("FAST", "Fast", 300, 35, "WEBP", false),
     PeekPresetSpec("BALANCED", "Balanced", 420, 52, "WEBP", false),
     PeekPresetSpec("HD", "HD", 560, 68, "WEBP", false)
 )
 
 /**
- * Pure-Bluetooth screen control (ZERO Hotspot / Wi-Fi required!):
- * - Image Peek: Ultra-compact WebP/JPEG (down to ~2-4 KB via raw screencap + optional grayscale!)
- * - Text Buttons: uiautomator XML dump (~1-3 KB) rendered as tappable text chips
+ * Next-gen pure-Bluetooth screen control (ZERO Hotspot / Wi-Fi required!):
+ * - Raw Binary WebP frames (0x02 framing — NO Base64 overhead, -33% air time!)
+ * - Event-driven Host Push Stream (`Live` mode via ImageReader.OnImageAvailableListener + 1-byte ACK)
+ * - Input-triggered burst + crisp settle frame for snappy feel!
  */
 @Composable
 fun BluetoothPeekScreen(
-    peekFrame: PeekFramePayload?,
+    peekFrame: PeekBinaryFrame?,
     peekUiElements: PeekUiElementsPayload?,
     screenInteractive: Boolean,
     keyguardLocked: Boolean,
@@ -125,6 +128,7 @@ fun BluetoothPeekScreen(
     autoIntervalMs: Long,
     onSaveSettings: (preset: String, width: Int, quality: Int, format: String, grayscale: Boolean, intervalMs: Long) -> Unit,
     onCapture: (maxWidth: Int, quality: Int, format: String, grayscale: Boolean, skipUnchanged: Boolean) -> Unit,
+    onStartStream: (maxWidth: Int, quality: Int, format: String, grayscale: Boolean, minIntervalMs: Long) -> Unit,
     onDumpUi: () -> Unit,
     onTap: (Int, Int) -> Unit,
     onSwipe: (Int, Int, Int, Int, Int) -> Unit,
@@ -137,36 +141,28 @@ fun BluetoothPeekScreen(
 ) {
     val scope = rememberCoroutineScope()
     var mode by remember { mutableStateOf(PeekMode.IMAGE) }
-    var autoRefresh by remember { mutableStateOf(false) }
+    var liveStream by remember { mutableStateOf(false) }
     var showTypeDialog by remember { mutableStateOf(false) }
     var showQualityDialog by remember { mutableStateOf(false) }
     var imageSize by remember { mutableStateOf(IntSize.Zero) }
-    var lastRequestAtMs by remember { mutableLongStateOf(0L) }
-    var lastReceivedAtMs by remember { mutableLongStateOf(0L) }
-
-    LaunchedEffect(peekFrame?.timestampMs) {
-        if ((peekFrame?.timestampMs ?: 0L) > 0L) {
-            lastReceivedAtMs = System.currentTimeMillis()
-        }
-    }
 
     DisposableEffect(Unit) {
         onDispose { onStopPeek() }
     }
 
-    fun refreshNow(skipUnchanged: Boolean = false) {
+    fun refreshNow() {
         if (mode == PeekMode.IMAGE) {
-            lastRequestAtMs = System.currentTimeMillis()
-            onCapture(peekWidth, peekQuality, peekFormat, peekGrayscale, skipUnchanged)
+            onCapture(peekWidth, peekQuality, peekFormat, peekGrayscale, false)
         } else {
             onDumpUi()
         }
     }
 
-    fun refreshAfterAction() {
+    fun refreshAfterActionIfManual() {
+        if (liveStream && mode == PeekMode.IMAGE) return // Host push-stream auto-bursts on input!
         scope.launch {
-            delay(320L)
-            refreshNow(skipUnchanged = false)
+            delay(280L)
+            refreshNow()
         }
     }
 
@@ -176,31 +172,31 @@ fun BluetoothPeekScreen(
     }
 
     LaunchedEffect(mode) {
-        refreshNow(skipUnchanged = false)
-    }
-
-    // Live-paced Auto loop: waits for previous frame (max 1.4s timeout) so Bluetooth never queues backlog!
-    LaunchedEffect(autoRefresh, mode, peekWidth, peekQuality, peekFormat, peekGrayscale, autoIntervalMs) {
-        while (autoRefresh) {
-            delay(if (mode == PeekMode.IMAGE) autoIntervalMs else 2_500L)
-            if (mode == PeekMode.IMAGE) {
-                val now = System.currentTimeMillis()
-                val inFlight = lastRequestAtMs > lastReceivedAtMs && (now - lastRequestAtMs) < 1_400L
-                if (!inFlight) {
-                    refreshNow(skipUnchanged = true)
-                }
-            } else {
-                refreshNow(skipUnchanged = false)
-            }
+        if (mode == PeekMode.TEXT) {
+            if (liveStream) liveStream = false
+            onDumpUi()
+        } else {
+            onCapture(peekWidth, peekQuality, peekFormat, peekGrayscale, false)
         }
     }
 
-    // Re-decode bitmap ONLY when base64 payload actually changes (keeps frame intact on UNCHANGED!)
-    val bitmap = remember(peekFrame?.base64Jpeg) {
-        val b64 = peekFrame?.base64Jpeg ?: return@remember null
-        if (b64.isEmpty()) return@remember null
+    // Event-driven Host Push Stream (zero polling ping-pong over Bluetooth!)
+    var wasStreaming by remember { mutableStateOf(false) }
+    LaunchedEffect(liveStream, mode, peekWidth, peekQuality, peekFormat, peekGrayscale, autoIntervalMs) {
+        if (mode == PeekMode.IMAGE && liveStream) {
+            wasStreaming = true
+            onStartStream(peekWidth, peekQuality, peekFormat, peekGrayscale, autoIntervalMs)
+        } else if (wasStreaming) {
+            wasStreaming = false
+            onStopPeek()
+        }
+    }
+
+    // Zero-Base64 decode directly from raw ByteArray ONLY when bytes change!
+    val bitmap = remember(peekFrame?.imageBytes) {
+        val bytes = peekFrame?.imageBytes ?: return@remember null
+        if (bytes.isEmpty()) return@remember null
         runCatching {
-            val bytes = Base64.decode(b64, Base64.NO_WRAP)
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
         }.getOrNull()
     }
@@ -216,7 +212,7 @@ fun BluetoothPeekScreen(
             ""
         } else {
             val kb = "%.1f KB".format(bytes / 1024f)
-            val tag = if (peekFrame?.unchanged == true) " (same)" else ""
+            val tag = if (peekFrame?.unchanged == true) " • idle" else ""
             "$kb • ${ms}ms$tag"
         }
     }
@@ -260,12 +256,31 @@ fun BluetoothPeekScreen(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                FilterChip(
-                    selected = autoRefresh,
-                    onClick = { autoRefresh = !autoRefresh },
-                    label = { Text(if (autoRefresh) "Auto" else "Auto", style = MaterialTheme.typography.labelSmall) }
-                )
-                IconButton(onClick = onExit, modifier = Modifier.size(36.dp)) {
+                if (mode == PeekMode.IMAGE) {
+                    FilterChip(
+                        selected = liveStream,
+                        onClick = { liveStream = !liveStream },
+                        label = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (liveStream) GhostColors.Secondary else GhostColors.TextSecondary)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Live", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        onStopPeek()
+                        onExit()
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close", tint = GhostColors.Danger)
                 }
             }
@@ -288,7 +303,8 @@ fun BluetoothPeekScreen(
                 Text(
                     text = if (mode == PeekMode.IMAGE) {
                         val g = if (peekGrayscale) " G" else ""
-                        "$lockShort • ${peekWidth}px q$peekQuality$g"
+                        val modeStr = if (liveStream) " • RAW PUSH" else ""
+                        "$lockShort • ${peekWidth}px q$peekQuality$g$modeStr"
                     } else {
                         lockShort
                     },
@@ -323,7 +339,7 @@ fun BluetoothPeekScreen(
                         ) {
                             CircularProgressIndicator(color = GhostColors.Primary)
                             Text(
-                                "Capturing compressed $peekFormat frame...\n(No Hotspot needed — raw screencap!)",
+                                "Streaming binary $peekFormat frame...\n(Zero Hotspot • Zero Base64)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = GhostColors.TextSecondary,
                                 textAlign = TextAlign.Center
@@ -340,17 +356,17 @@ fun BluetoothPeekScreen(
                             modifier = Modifier
                                 .aspectRatio(aspect)
                                 .onSizeChanged { imageSize = it }
-                                .pointerInput(screenW, screenH, imageSize) {
+                                .pointerInput(screenW, screenH, imageSize, liveStream) {
                                     detectTapGestures { offset ->
                                         if (imageSize.width > 0 && imageSize.height > 0) {
                                             val tx = ((offset.x / imageSize.width) * screenW).toInt()
                                             val ty = ((offset.y / imageSize.height) * screenH).toInt()
                                             onTap(tx, ty)
-                                            refreshAfterAction()
+                                            refreshAfterActionIfManual()
                                         }
                                     }
                                 }
-                                .pointerInput(screenW, screenH, imageSize) {
+                                .pointerInput(screenW, screenH, imageSize, liveStream) {
                                     detectDragGestures(
                                         onDragStart = { start ->
                                             dragStart = start
@@ -368,7 +384,7 @@ fun BluetoothPeekScreen(
                                                 val x2 = ((dragEnd.x / imageSize.width) * screenW).toInt()
                                                 val y2 = ((dragEnd.y / imageSize.height) * screenH).toInt()
                                                 onSwipe(x1, y1, x2, y2, 260)
-                                                refreshAfterAction()
+                                                refreshAfterActionIfManual()
                                             }
                                         }
                                     )
@@ -405,7 +421,7 @@ fun BluetoothPeekScreen(
                                         .fillMaxWidth()
                                         .clickable {
                                             onTap(el.x, el.y)
-                                            refreshAfterAction()
+                                            refreshAfterActionIfManual()
                                         },
                                     shape = RoundedCornerShape(12.dp),
                                     colors = CardDefaults.cardColors(
@@ -457,7 +473,7 @@ fun BluetoothPeekScreen(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { refreshNow(skipUnchanged = false) }) {
+                IconButton(onClick = { refreshNow() }) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = GhostColors.Primary)
                 }
                 IconButton(onClick = { showTypeDialog = true }) {
@@ -465,19 +481,19 @@ fun BluetoothPeekScreen(
                 }
                 IconButton(onClick = {
                     onKeycode(KeyEvent.KEYCODE_BACK)
-                    refreshAfterAction()
+                    refreshAfterActionIfManual()
                 }) {
                     Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = GhostColors.TextPrimary)
                 }
                 IconButton(onClick = {
                     onKeycode(KeyEvent.KEYCODE_HOME)
-                    refreshAfterAction()
+                    refreshAfterActionIfManual()
                 }) {
                     Icon(Icons.Rounded.Home, contentDescription = "Home", tint = GhostColors.TextPrimary)
                 }
                 IconButton(onClick = {
                     onKeycode(KeyEvent.KEYCODE_APP_SWITCH)
-                    refreshAfterAction()
+                    refreshAfterActionIfManual()
                 }) {
                     Icon(Icons.Rounded.Layers, contentDescription = "Recents", tint = GhostColors.TextPrimary)
                 }
@@ -503,7 +519,11 @@ fun BluetoothPeekScreen(
             onApply = { p, w, q, f, g, intMs ->
                 showQualityDialog = false
                 onSaveSettings(p, w, q, f, g, intMs)
-                onCapture(w, q, f, g, false)
+                if (liveStream) {
+                    onStartStream(w, q, f, g, intMs)
+                } else {
+                    onCapture(w, q, f, g, false)
+                }
             }
         )
     }
@@ -531,7 +551,7 @@ fun BluetoothPeekScreen(
                     onClick = {
                         if (text.isNotEmpty()) {
                             onSendText(text)
-                            refreshAfterAction()
+                            refreshAfterActionIfManual()
                         }
                         showTypeDialog = false
                     }
@@ -585,7 +605,7 @@ private fun PeekQualityDialog(
 
                 Column {
                     Text("Width: ${width}px", style = MaterialTheme.typography.bodySmall, color = GhostColors.TextPrimary)
-                    Slider(
+                    GhostSlider(
                         value = width.toFloat(),
                         onValueChange = {
                             preset = "CUSTOM"
@@ -597,7 +617,7 @@ private fun PeekQualityDialog(
 
                 Column {
                     Text("Quality: $quality%", style = MaterialTheme.typography.bodySmall, color = GhostColors.TextPrimary)
-                    Slider(
+                    GhostSlider(
                         value = quality.toFloat(),
                         onValueChange = {
                             preset = "CUSTOM"
@@ -639,9 +659,9 @@ private fun PeekQualityDialog(
                 }
 
                 Spacer(Modifier.height(2.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Auto:", style = MaterialTheme.typography.labelMedium, color = GhostColors.TextSecondary)
-                    listOf(250L to "0.25s", 500L to "0.5s", 1000L to "1s", 2000L to "2s").forEach { (ms, lbl) ->
+                Text("Live Stream Pace:", style = MaterialTheme.typography.labelMedium, color = GhostColors.TextSecondary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf(140L to "0.14s", 250L to "0.25s", 500L to "0.5s", 1000L to "1s").forEach { (ms, lbl) ->
                         FilterChip(
                             selected = intervalMs == ms,
                             onClick = { intervalMs = ms },

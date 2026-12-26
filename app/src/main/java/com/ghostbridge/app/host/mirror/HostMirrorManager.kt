@@ -36,6 +36,9 @@ class HostMirrorManager(
 
     private var watchdogJob: Job? = null
 
+    @Volatile
+    private var autoStopHotspotOnExit: Boolean = false
+
     fun isHotspotActive(): Boolean = hotspot.isWifiApEnabled()
 
     suspend fun toggleHotspot(enabled: Boolean): Pair<Boolean, String> {
@@ -43,7 +46,7 @@ class HostMirrorManager(
             val res = hotspot.enableHotspot()
             res.success to res.message
         } else {
-            hotspot.disableHotspot()
+            hotspot.disableHotspot(force = true)
             true to "Hotspot turned OFF"
         }
     }
@@ -57,10 +60,13 @@ class HostMirrorManager(
             return
         }
 
-        _status.value = MirrorStatusPayload(
-            phase = MirrorPhase.ENABLING_HOTSPOT,
-            message = "Enabling Hotspot on Redmi..."
-        )
+        val alreadyHotspotOn = hotspot.isWifiApEnabled()
+        if (!alreadyHotspotOn) {
+            _status.value = MirrorStatusPayload(
+                phase = MirrorPhase.ENABLING_HOTSPOT,
+                message = "Enabling Hotspot on Redmi..."
+            )
+        }
 
         val hs = hotspot.enableHotspot()
         if (!hs.success) {
@@ -73,7 +79,11 @@ class HostMirrorManager(
 
         _status.value = MirrorStatusPayload(
             phase = MirrorPhase.STARTING_SCRCPY,
-            message = "Launching scrcpy-server v${BuildConfig.SCRCPY_SERVER_VERSION}...",
+            message = if (alreadyHotspotOn) {
+                "Hotspot already ON — launching scrcpy instantly..."
+            } else {
+                "Launching scrcpy-server v${BuildConfig.SCRCPY_SERVER_VERSION}..."
+            },
             hostIp = hs.hostIp,
             port = MIRROR_PORT,
             hotspotMode = hs.mode,
@@ -83,7 +93,7 @@ class HostMirrorManager(
 
         val jarPath = extractScrcpyAsset()
         if (jarPath == null) {
-            hotspot.disableHotspot()
+            if (!alreadyHotspotOn) hotspot.disableHotspot(force = false)
             _status.value = MirrorStatusPayload(
                 phase = MirrorPhase.ERROR,
                 message = "Missing scrcpy-server.jar asset in APK"
@@ -99,7 +109,7 @@ class HostMirrorManager(
             bitRate = config.bitRate
         )
         if (!srvOk) {
-            hotspot.disableHotspot()
+            if (!alreadyHotspotOn) hotspot.disableHotspot(force = false)
             _status.value = MirrorStatusPayload(
                 phase = MirrorPhase.ERROR,
                 message = srvMsg
@@ -110,7 +120,7 @@ class HostMirrorManager(
         val (bridgeOk, bridgeMsg) = shizukuManager.startTcpBridge(MIRROR_PORT)
         if (!bridgeOk) {
             shizukuManager.stopScrcpyServer()
-            hotspot.disableHotspot()
+            if (!alreadyHotspotOn) hotspot.disableHotspot(force = false)
             _status.value = MirrorStatusPayload(
                 phase = MirrorPhase.ERROR,
                 message = bridgeMsg
@@ -151,16 +161,22 @@ class HostMirrorManager(
         startIdleWatchdog()
     }
 
-    suspend fun stopMirror(reason: String = "Stopped by Controller") {
+    fun setAutoStopHotspot(enabled: Boolean) {
+        autoStopHotspotOnExit = enabled
+    }
+
+    suspend fun stopMirror(reason: String = "Stopped by Controller", stopHotspot: Boolean = autoStopHotspotOnExit) {
         watchdogJob?.cancel()
         watchdogJob = null
         if (_status.value.phase == MirrorPhase.IDLE) return
 
         _status.value = _status.value.copy(phase = MirrorPhase.STOPPING, message = reason)
-        DiagnosticLog.info(tag, "Stopping mirror: $reason")
+        DiagnosticLog.info(tag, "Stopping mirror: $reason (stopHotspot=$stopHotspot)")
         shizukuManager.stopTcpBridge()
         shizukuManager.stopScrcpyServer()
-        hotspot.disableHotspot()
+        if (stopHotspot) {
+            hotspot.disableHotspot(force = true)
+        }
         _status.value = MirrorStatusPayload(phase = MirrorPhase.IDLE, message = reason)
     }
 

@@ -27,5 +27,6 @@ interface IGhostBridgeUserService {
     String captureScreenPeekV2(int maxWidth, int quality, String format, boolean grayscale, boolean skipUnchanged) = 24;
     String captureScreenPeekFast(int fullW, int fullH, int maxWidth, int quality, String format, boolean grayscale, boolean skipUnchanged) = 25;
     void stopPeekDisplay() = 26;
+    byte[] capturePeekBinary(int fullW, int fullH, int maxWidth, int quality, String format, boolean grayscale, boolean skipUnchanged, int waitForFrameMs) = 27;
     void destroy() = 16777114;
 }

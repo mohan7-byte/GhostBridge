@@ -47,9 +47,11 @@ import com.ghostbridge.app.data.model.MediaSeekPayload
 import com.ghostbridge.app.data.model.MessageType
 import com.ghostbridge.app.data.model.NotificationActionPayload
 import com.ghostbridge.app.data.model.NotificationDismissPayload
+import com.ghostbridge.app.data.model.PeekBinaryFrame
 import com.ghostbridge.app.data.model.PeekCapturePayload
 import com.ghostbridge.app.data.model.PeekFramePayload
 import com.ghostbridge.app.data.model.PeekKeycodePayload
+import com.ghostbridge.app.data.model.PeekStreamPayload
 import com.ghostbridge.app.data.model.PeekSwipePayload
 import com.ghostbridge.app.data.model.PeekTapPayload
 import com.ghostbridge.app.data.model.PeekTextPayload
@@ -60,6 +62,7 @@ import com.ghostbridge.app.data.model.RingerPayload
 import com.ghostbridge.app.data.model.SmsInboxResultPayload
 import com.ghostbridge.app.data.model.SmsQueryPayload
 import com.ghostbridge.app.data.model.StartMirrorPayload
+import com.ghostbridge.app.data.model.StopMirrorPayload
 import com.ghostbridge.app.data.model.UiElementItem
 import com.ghostbridge.app.data.model.VolumePayload
 import com.ghostbridge.app.host.alerts.HostAlertBus
@@ -103,10 +106,20 @@ class HostForegroundService : Service() {
     private lateinit var liteBeatBridge: LiteBeatBridge
 
     private var telemetryLoopJob: Job? = null
+    private var peekStreamJob: Job? = null
     private var receiversRegistered = false
 
     @Volatile
     private var ghostGuardEnabled = true
+
+    @Volatile
+    private var lastPeekAckAtMs = 0L
+
+    @Volatile
+    private var peekBurstUntilMs = 0L
+
+    @Volatile
+    private var peekNeedsSettleFrame = false
 
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -198,6 +211,8 @@ class HostForegroundService : Service() {
                     telecom.syncCallState()
                     btServer.send(BridgeJson.envelope(MessageType.CALL_STATE, telecom.callState.value))
                     btServer.send(BridgeJson.envelope(MessageType.MIRROR_STATUS, mirrorManager.status.value))
+                } else {
+                    stopPeekStream()
                 }
             }
         }
@@ -297,6 +312,12 @@ class HostForegroundService : Service() {
             }
         }
 
+        scope.launch {
+            btServer.peekAcks.collect {
+                lastPeekAckAtMs = System.currentTimeMillis()
+            }
+        }
+
         btServer.start()
         startTelemetryLoop()
     }
@@ -319,6 +340,7 @@ class HostForegroundService : Service() {
     override fun onDestroy() {
         _isRunning.value = false
         telemetryLoopJob?.cancel()
+        stopPeekStream()
         unregisterSystemReceivers()
         liteBeatBridge.unregister()
         telecom.stopListening()
@@ -590,64 +612,27 @@ class HostForegroundService : Service() {
 
             // --- Bluetooth Peek Mode + Text/UI Dump Control (Zero Hotspot) ---
             MessageType.PEEK_STOP -> {
-                scope.launch(Dispatchers.IO) { app.shizukuManager.stopPeekDisplay() }
+                stopPeekStream()
+            }
+
+            MessageType.PEEK_START_STREAM -> {
+                val req = runCatching { BridgeJson.decodePayload<PeekStreamPayload>(envelope) }.getOrNull()
+                    ?: PeekStreamPayload()
+                startPeekStream(req)
             }
 
             MessageType.PEEK_CAPTURE -> {
                 val req = runCatching { BridgeJson.decodePayload<PeekCapturePayload>(envelope) }.getOrNull()
                     ?: PeekCapturePayload()
                 scope.launch(Dispatchers.IO) {
-                    val (fullW, fullH) = getHostDisplayDimensions()
-                    val raw = app.shizukuManager.captureScreenPeek(
-                        fullW = fullW,
-                        fullH = fullH,
+                    sendBinaryPeekCapture(
                         maxWidth = req.maxWidth,
                         quality = req.quality,
                         format = req.format,
                         grayscale = req.grayscale,
-                        skipUnchanged = req.skipUnchanged
+                        skipUnchanged = req.skipUnchanged,
+                        waitForFrameMs = 0
                     )
-                    if (raw.startsWith("UNCHANGED|")) {
-                        val parts = raw.split("|")
-                        btServer.send(
-                            BridgeJson.envelope(
-                                MessageType.PEEK_FRAME,
-                                PeekFramePayload(
-                                    base64Jpeg = "",
-                                    screenWidth = parts.getOrNull(1)?.toIntOrNull() ?: 1080,
-                                    screenHeight = parts.getOrNull(2)?.toIntOrNull() ?: 2340,
-                                    sizeBytes = parts.getOrNull(3)?.toIntOrNull() ?: 0,
-                                    captureMs = parts.getOrNull(4)?.toLongOrNull() ?: 0L,
-                                    unchanged = true,
-                                    timestampMs = System.currentTimeMillis()
-                                ),
-                                id = envelope.id
-                            )
-                        )
-                    } else if (raw.contains("|")) {
-                        val parts = raw.split("|", limit = 5)
-                        if (parts.size == 5 && parts[4].isNotEmpty()) {
-                            btServer.send(
-                                BridgeJson.envelope(
-                                    MessageType.PEEK_FRAME,
-                                    PeekFramePayload(
-                                        base64Jpeg = parts[4],
-                                        screenWidth = parts[0].toIntOrNull() ?: 1080,
-                                        screenHeight = parts[1].toIntOrNull() ?: 2340,
-                                        sizeBytes = parts[2].toIntOrNull() ?: 0,
-                                        captureMs = parts[3].toLongOrNull() ?: 0L,
-                                        unchanged = false,
-                                        timestampMs = System.currentTimeMillis()
-                                    ),
-                                    id = envelope.id
-                                )
-                            )
-                        } else {
-                            sendResult(envelope.id, MessageType.PEEK_CAPTURE, false, "Peek frame empty")
-                        }
-                    } else {
-                        sendResult(envelope.id, MessageType.PEEK_CAPTURE, false, "Start Shizuku on Host for BT Peek")
-                    }
                 }
             }
 
@@ -683,6 +668,7 @@ class HostForegroundService : Service() {
             MessageType.PEEK_TAP -> {
                 val req = runCatching { BridgeJson.decodePayload<PeekTapPayload>(envelope) }.getOrNull()
                 if (req != null) {
+                    triggerPeekBurst()
                     scope.launch(Dispatchers.IO) { app.shizukuManager.injectTap(req.x, req.y) }
                 }
             }
@@ -690,6 +676,7 @@ class HostForegroundService : Service() {
             MessageType.PEEK_SWIPE -> {
                 val req = runCatching { BridgeJson.decodePayload<PeekSwipePayload>(envelope) }.getOrNull()
                 if (req != null) {
+                    triggerPeekBurst()
                     scope.launch(Dispatchers.IO) {
                         app.shizukuManager.injectSwipe(req.x1, req.y1, req.x2, req.y2, req.durationMs)
                     }
@@ -699,6 +686,7 @@ class HostForegroundService : Service() {
             MessageType.PEEK_TEXT -> {
                 val req = runCatching { BridgeJson.decodePayload<PeekTextPayload>(envelope) }.getOrNull()
                 if (req != null) {
+                    triggerPeekBurst()
                     scope.launch(Dispatchers.IO) { app.shizukuManager.injectText(req.text) }
                 }
             }
@@ -706,6 +694,7 @@ class HostForegroundService : Service() {
             MessageType.PEEK_KEYCODE -> {
                 val req = runCatching { BridgeJson.decodePayload<PeekKeycodePayload>(envelope) }.getOrNull()
                 if (req != null) {
+                    triggerPeekBurst()
                     scope.launch(Dispatchers.IO) { app.shizukuManager.injectKeycode(req.keycode) }
                 }
             }
@@ -825,8 +814,10 @@ class HostForegroundService : Service() {
             }
 
             MessageType.STOP_MIRROR -> {
+                val req = runCatching { BridgeJson.decodePayload<StopMirrorPayload>(envelope) }.getOrNull()
+                    ?: StopMirrorPayload(stopHotspot = false)
                 scope.launch(Dispatchers.IO) {
-                    mirrorManager.stopMirror("Stopped by Controller")
+                    mirrorManager.stopMirror("Stopped by Controller", stopHotspot = req.stopHotspot)
                 }
             }
 
@@ -904,6 +895,126 @@ class HostForegroundService : Service() {
                 )
             )
         }
+    }
+
+    private fun triggerPeekBurst() {
+        peekBurstUntilMs = System.currentTimeMillis() + 650L
+        peekNeedsSettleFrame = true
+    }
+
+    private fun startPeekStream(req: PeekStreamPayload) {
+        peekStreamJob?.cancel()
+        val minInterval = req.minIntervalMs.coerceIn(100L, 2_000L)
+        lastPeekAckAtMs = System.currentTimeMillis()
+        var lastSentAtMs = 0L
+
+        peekStreamJob = scope.launch(Dispatchers.IO) {
+            var firstFrame = true
+            while (isActive && btServer.isClientConnected) {
+                val now = System.currentTimeMillis()
+                val inBurst = now < peekBurstUntilMs
+                val targetInterval = if (inBurst) minOf(minInterval, 110L) else minInterval
+                val elapsedSinceSend = now - lastSentAtMs
+                if (!firstFrame && elapsedSinceSend < targetInterval) {
+                    delay(targetInterval - elapsedSinceSend)
+                }
+
+                // 1-in-flight backpressure via tiny 1-byte ACK (650ms safety timeout so stream never stalls!)
+                if (!firstFrame) {
+                    var waited = 0
+                    while (isActive && btServer.isClientConnected &&
+                        lastPeekAckAtMs < lastSentAtMs && waited < 650
+                    ) {
+                        delay(15L)
+                        waited += 15
+                    }
+                }
+
+                val burstActive = System.currentTimeMillis() < peekBurstUntilMs
+                val sendSettle = !burstActive && peekNeedsSettleFrame
+                val q = if (burstActive) {
+                    (req.quality * 0.72f).toInt().coerceAtLeast(10)
+                } else {
+                    req.quality
+                }
+                val skipSame = !firstFrame && !sendSettle
+                val sent = sendBinaryPeekCapture(
+                    maxWidth = req.maxWidth,
+                    quality = q,
+                    format = req.format,
+                    grayscale = req.grayscale,
+                    skipUnchanged = skipSame,
+                    waitForFrameMs = if (firstFrame || burstActive) 0 else 420
+                )
+                if (sent) {
+                    firstFrame = false
+                    lastSentAtMs = System.currentTimeMillis()
+                    if (sendSettle) peekNeedsSettleFrame = false
+                } else {
+                    delay(120L)
+                }
+            }
+        }
+    }
+
+    private fun stopPeekStream() {
+        peekStreamJob?.cancel()
+        peekStreamJob = null
+        scope.launch(Dispatchers.IO) { app.shizukuManager.stopPeekDisplay() }
+    }
+
+    private suspend fun sendBinaryPeekCapture(
+        maxWidth: Int,
+        quality: Int,
+        format: String,
+        grayscale: Boolean,
+        skipUnchanged: Boolean,
+        waitForFrameMs: Int
+    ): Boolean {
+        val (fullW, fullH) = getHostDisplayDimensions()
+        val raw = app.shizukuManager.capturePeekBinary(
+            fullW = fullW,
+            fullH = fullH,
+            maxWidth = maxWidth,
+            quality = quality,
+            format = format,
+            grayscale = grayscale,
+            skipUnchanged = skipUnchanged,
+            waitForFrameMs = waitForFrameMs
+        ) ?: return false
+
+        if (raw.size < 13) return false
+        val bb = java.nio.ByteBuffer.wrap(raw).order(java.nio.ByteOrder.BIG_ENDIAN)
+        val flags = bb.get().toInt() and 0xFF
+        val origW = bb.short.toInt() and 0xFFFF
+        val origH = bb.short.toInt() and 0xFFFF
+        val captureMs = bb.int.toLong() and 0xFFFFFFFFL
+        val len = bb.int
+        val unchanged = (flags and 1) != 0
+        if (unchanged) {
+            return btServer.sendBinaryPeekFrame(
+                PeekBinaryFrame(
+                    imageBytes = ByteArray(0),
+                    screenWidth = origW.coerceAtLeast(1),
+                    screenHeight = origH.coerceAtLeast(1),
+                    sizeBytes = 0,
+                    captureMs = captureMs,
+                    unchanged = true
+                )
+            )
+        }
+        if (len <= 0 || 13 + len > raw.size) return false
+        val payload = raw.copyOfRange(13, 13 + len)
+        return btServer.sendBinaryPeekFrame(
+            PeekBinaryFrame(
+                imageBytes = payload,
+                screenWidth = origW.coerceAtLeast(1),
+                screenHeight = origH.coerceAtLeast(1),
+                sizeBytes = len,
+                captureMs = captureMs,
+                unchanged = false
+            )
+        )
     }
 
     @Suppress("DEPRECATION")

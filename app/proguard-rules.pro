@@ -18,6 +18,7 @@
 -keep class com.ghostbridge.app.controller.OtpActionReceiver { *; }
 -keep class com.ghostbridge.app.controller.MirroredNotifActionReceiver { *; }
 -keep class com.ghostbridge.app.controller.MediaNotifActionReceiver { *; }
+-keep class com.ghostbridge.app.controller.CallNotifActionReceiver { *; }
 
 # Keep kotlinx.serialization models & generated serializers
 -keepattributes *Annotation*, InnerClasses

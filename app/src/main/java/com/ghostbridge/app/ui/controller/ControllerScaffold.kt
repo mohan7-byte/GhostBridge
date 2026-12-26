@@ -40,7 +40,6 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
@@ -48,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import com.ghostbridge.app.ui.components.GhostSlider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -94,13 +94,15 @@ fun ControllerScaffold(
     val connState by controller.connectionState.collectAsState()
     val telemetry by controller.telemetry.collectAsState()
     val mediaState by controller.mediaState.collectAsState()
+    val mediaArtBitmap by controller.mediaArtBitmap.collectAsState()
+    val mediaAnchorElapsedMs by controller.mediaAnchorElapsedMs.collectAsState()
     val callState by controller.callState.collectAsState()
     val contacts by controller.contacts.collectAsState()
     val callLog by controller.callLog.collectAsState()
     val alerts by controller.alerts.collectAsState()
     val smsInbox by controller.smsInbox.collectAsState()
     val mirrorStatus by controller.mirrorStatus.collectAsState()
-    val peekFrame by controller.peekFrame.collectAsState()
+    val peekFrame by controller.peekBinaryFrame.collectAsState()
     val peekUiElements by controller.peekUiElements.collectAsState()
     val lbSongs by controller.lbSongs.collectAsState()
     val lbSongsTotal by controller.lbSongsTotal.collectAsState()
@@ -156,6 +158,7 @@ fun ControllerScaffold(
         MirrorScreen(
             mirrorStatus = mirrorStatus,
             useExternalScrcpy = settings.useExternalScrcpy,
+            autoStopHotspotOnExit = settings.autoStopHotspotOnMirrorExit,
             maxSize = settings.mirrorMaxSize,
             maxFps = settings.mirrorMaxFps,
             bitRate = settings.mirrorBitRate,
@@ -173,7 +176,7 @@ fun ControllerScaffold(
             onCopyText = { label, text -> controller.copyTextLocal(label, text) },
             onExit = {
                 showMirrorOverlay = false
-                controller.stopMirror()
+                controller.stopMirror(stopHotspot = settings.autoStopHotspotOnMirrorExit)
             }
         )
         return
@@ -196,6 +199,7 @@ fun ControllerScaffold(
                 scope.launch { app.preferences.setPeekSettings(p, w, q, f, g, intMs) }
             },
             onCapture = { w, q, f, g, skip -> controller.capturePeek(w, q, f, g, skip) },
+            onStartStream = { w, q, f, g, intMs -> controller.startPeekStream(w, q, f, g, intMs) },
             onDumpUi = { controller.dumpPeekUi() },
             onTap = { x, y -> controller.sendPeekTap(x, y) },
             onSwipe = { x1, y1, x2, y2, dur -> controller.sendPeekSwipe(x1, y1, x2, y2, dur) },
@@ -362,6 +366,8 @@ fun ControllerScaffold(
                 ControllerTab.MUSIC -> MusicTab(
                     isConnected = connState.status == ConnectionStatus.CONNECTED,
                     mediaState = mediaState,
+                    mediaArtBitmap = mediaArtBitmap,
+                    mediaAnchorElapsedMs = mediaAnchorElapsedMs,
                     quickApps = settings.quickApps,
                     autoPlayOnLaunch = settings.autoPlayOnLaunch,
                     lbSongs = lbSongs,
@@ -406,7 +412,10 @@ fun ControllerScaffold(
                     smsInbox = smsInbox,
                     onLoadSmsInbox = { controller.loadSmsInbox(it) },
                     onCopyOtp = { controller.copyTextLocal("OTP", it) },
-                    onTriggerAction = { key, idx -> controller.triggerRemoteNotificationAction(key, idx) },
+                    onCopyText = { lbl, txt -> controller.copyTextLocal(lbl, txt) },
+                    onDialSender = { num -> controller.dialNumber(num) },
+                    onTriggerAction = { key, idx, reply -> controller.triggerRemoteNotificationAction(key, idx, reply) },
+                    onDismissNotification = { key -> controller.dismissRemoteNotification(key) },
                     onClearAll = { controller.clearAlerts() }
                 )
             }
@@ -449,6 +458,9 @@ fun ControllerScaffold(
             },
             onToggleExternalScrcpy = { enabled ->
                 scope.launch { app.preferences.setUseExternalScrcpy(enabled) }
+            },
+            onToggleAutoStopHotspot = { enabled ->
+                scope.launch { app.preferences.setAutoStopHotspotOnMirrorExit(enabled) }
             },
             onRequestPermissions = {
                 permLauncher.launch(PermissionHelper.requiredRuntimePermissions())
@@ -575,6 +587,7 @@ private fun ControllerSettingsDialog(
     onSaveMirrorQuality: (Int, Int, Int, Boolean) -> Unit,
     onToggleAutoConnect: (Boolean) -> Unit,
     onToggleExternalScrcpy: (Boolean) -> Unit,
+    onToggleAutoStopHotspot: (Boolean) -> Unit,
     onRequestPermissions: () -> Unit,
     onSwitchRole: () -> Unit
 ) {
@@ -611,6 +624,24 @@ private fun ControllerSettingsDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-Off Hotspot on Exit", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Off = keep Redmi Hotspot ON after exiting Full Mirror",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GhostColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = settings.autoStopHotspotOnMirrorExit,
+                        onCheckedChange = onToggleAutoStopHotspot
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("External Scrcpy Client", style = MaterialTheme.typography.bodyMedium)
                         Text(
                             "Switch to external scrcpy app instead of built-in viewer",
@@ -632,7 +663,7 @@ private fun ControllerSettingsDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = GhostColors.TextPrimary
                     )
-                    Slider(
+                    GhostSlider(
                         value = low.toFloat(),
                         onValueChange = { low = it.roundToInt() },
                         onValueChangeFinished = { onSaveThresholds(low, high) },
@@ -646,7 +677,7 @@ private fun ControllerSettingsDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = GhostColors.TextPrimary
                     )
-                    Slider(
+                    GhostSlider(
                         value = high.toFloat(),
                         onValueChange = { high = it.roundToInt() },
                         onValueChangeFinished = { onSaveThresholds(low, high) },

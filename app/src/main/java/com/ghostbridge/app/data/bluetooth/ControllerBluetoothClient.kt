@@ -13,6 +13,7 @@ import com.ghostbridge.app.data.model.BridgeJson
 import com.ghostbridge.app.data.model.ConnectionState
 import com.ghostbridge.app.data.model.ConnectionStatus
 import com.ghostbridge.app.data.model.MessageType
+import com.ghostbridge.app.data.model.PeekBinaryFrame
 import com.ghostbridge.app.data.model.PingPayload
 import com.ghostbridge.app.ui.permissions.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
@@ -42,6 +43,9 @@ class ControllerBluetoothClient(
 
     private val _incoming = MutableSharedFlow<BridgeEnvelope>(extraBufferCapacity = 64)
     val incoming: SharedFlow<BridgeEnvelope> = _incoming.asSharedFlow()
+
+    private val _incomingPeekFrames = MutableSharedFlow<PeekBinaryFrame>(extraBufferCapacity = 8)
+    val incomingPeekFrames: SharedFlow<PeekBinaryFrame> = _incomingPeekFrames.asSharedFlow()
 
     @Volatile
     private var activeTransport: JsonLineTransport? = null
@@ -232,18 +236,25 @@ class ControllerBluetoothClient(
 
         try {
             while (currentCoroutineContext().isActive && transport.isConnected) {
-                val env = transport.readNext() ?: break
+                val event = transport.readNextEvent() ?: break
                 lastReceivedAtMs = System.currentTimeMillis()
-                if (env.type == MessageType.PONG) {
-                    val sentAt = runCatching {
-                        BridgeJson.decodePayload<PingPayload>(env).sentAtMs
-                    }.getOrNull()
-                    if (sentAt != null && sentAt > 0L) {
-                        val rtt = (System.currentTimeMillis() - sentAt).coerceAtLeast(0L)
-                        _connectionState.value = _connectionState.value.copy(lastPingMs = rtt)
+                when (event) {
+                    is TransportEvent.PeekFrame -> _incomingPeekFrames.tryEmit(event.frame)
+                    TransportEvent.PeekAck -> Unit
+                    is TransportEvent.Json -> {
+                        val env = event.envelope
+                        if (env.type == MessageType.PONG) {
+                            val sentAt = runCatching {
+                                BridgeJson.decodePayload<PingPayload>(env).sentAtMs
+                            }.getOrNull()
+                            if (sentAt != null && sentAt > 0L) {
+                                val rtt = (System.currentTimeMillis() - sentAt).coerceAtLeast(0L)
+                                _connectionState.value = _connectionState.value.copy(lastPingMs = rtt)
+                            }
+                        } else {
+                            _incoming.emit(env)
+                        }
                     }
-                } else {
-                    _incoming.emit(env)
                 }
             }
         } catch (e: Exception) {
@@ -259,6 +270,10 @@ class ControllerBluetoothClient(
 
     suspend fun send(envelope: BridgeEnvelope): Boolean {
         return activeTransport?.send(envelope) ?: false
+    }
+
+    suspend fun sendPeekAck(): Boolean {
+        return activeTransport?.sendPeekAck() ?: false
     }
 
     fun disconnect() {

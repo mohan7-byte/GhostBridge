@@ -52,19 +52,18 @@ class HostHotspotController(
     }
 
     suspend fun enableHotspot(): HotspotResult = withContext(Dispatchers.IO) {
-        // Already running a regular hotspot? Reuse it cleanly.
+        // Already running a regular hotspot? Reuse it IMMEDIATELY (zero wait!)
         if (isWifiApEnabled()) {
-            val ip = waitForApIp(timeoutMs = 2_500L)
-            if (ip.isNotEmpty()) {
-                activeMode = HotspotMode.REGULAR
-                DiagnosticLog.info(tag, "Reusing active Hotspot at $ip")
-                return@withContext HotspotResult(
-                    success = true,
-                    mode = HotspotMode.REGULAR,
-                    hostIp = ip,
-                    message = "Hotspot active"
-                )
-            }
+            val instantIp = findHotspotIp().ifBlank { waitForApIp(timeoutMs = 1_500L) }.ifBlank { "192.168.43.1" }
+            activeMode = HotspotMode.REGULAR
+            startedByUs = false
+            DiagnosticLog.info(tag, "Reusing active Hotspot instantly at $instantIp")
+            return@withContext HotspotResult(
+                success = true,
+                mode = HotspotMode.REGULAR,
+                hostIp = instantIp,
+                message = "Reusing active Hotspot"
+            )
         }
 
         // Strategy 1: Regular Redmi Hotspot via Shizuku IConnectivityManager.startTethering
@@ -157,8 +156,8 @@ class HostHotspotController(
         return initial.copy(hostIp = detectedIp)
     }
 
-    suspend fun disableHotspot() = withContext(Dispatchers.IO) {
-        if (!startedByUs && activeMode == HotspotMode.NONE) return@withContext
+    suspend fun disableHotspot(force: Boolean = false) = withContext(Dispatchers.IO) {
+        if (!force && !startedByUs && activeMode == HotspotMode.NONE) return@withContext
         val mode = activeMode
         activeMode = HotspotMode.NONE
         startedByUs = false
@@ -178,7 +177,11 @@ class HostHotspotController(
                 }
             }
 
-            HotspotMode.NONE -> Unit
+            HotspotMode.NONE -> {
+                if (force && shizukuManager.status.value.serviceBound) {
+                    shizukuManager.setTetheringEnabled(false)
+                }
+            }
         }
     }
 

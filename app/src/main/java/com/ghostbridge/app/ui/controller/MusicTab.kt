@@ -1,7 +1,12 @@
 package com.ghostbridge.app.ui.controller
 
+import android.graphics.Bitmap
+import android.os.SystemClock
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -25,6 +30,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -51,7 +58,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -67,7 +73,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ghostbridge.app.data.model.LbPlaylistItem
@@ -76,6 +87,7 @@ import com.ghostbridge.app.data.model.LbStatusPayload
 import com.ghostbridge.app.data.model.MediaAction
 import com.ghostbridge.app.data.model.MediaState
 import com.ghostbridge.app.data.model.QuickAppEntry
+import com.ghostbridge.app.ui.components.GhostSlider
 import com.ghostbridge.app.ui.theme.GhostColors
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -90,6 +102,8 @@ private enum class LibraryTab(val label: String) {
 fun MusicTab(
     isConnected: Boolean,
     mediaState: MediaState,
+    mediaArtBitmap: Bitmap?,
+    mediaAnchorElapsedMs: Long,
     quickApps: List<QuickAppEntry>,
     autoPlayOnLaunch: Boolean,
     lbSongs: List<LbSongItem>,
@@ -123,6 +137,7 @@ fun MusicTab(
     var libTab by remember { mutableStateOf(LibraryTab.SONGS) }
     var songQuery by remember { mutableStateOf("") }
     var selectedPlaylist by remember { mutableStateOf<LbPlaylistItem?>(null) }
+    var libraryExpanded by remember(lbSongsTotal) { mutableStateOf(lbSongsTotal > 0) }
 
     LaunchedEffect(isConnected, libTab) {
         if (!isConnected) return@LaunchedEffect
@@ -134,19 +149,25 @@ fun MusicTab(
     }
 
     LaunchedEffect(songQuery) {
-        if (isConnected && libTab == LibraryTab.SONGS) {
+        if (isConnected && libraryExpanded && libTab == LibraryTab.SONGS) {
             delay(300L)
             onLbLoadSongs(songQuery)
         }
     }
 
-    LaunchedEffect(mediaState.positionMs, mediaState.isPlaying, mediaState.positionUpdatedAtMs) {
-        if (!isSeeking) displayPosMs = mediaState.positionMs
-        while (mediaState.isPlaying && mediaState.durationMs > 0L) {
-            delay(500L)
-            if (!isSeeking) {
-                val elapsed = (System.currentTimeMillis() - mediaState.positionUpdatedAtMs).coerceAtLeast(0L)
-                displayPosMs = (mediaState.positionMs + elapsed).coerceAtMost(mediaState.durationMs)
+    // Rock-solid monotonic seekbar anchored to Samsung's OWN elapsedRealtime clock (zero clock skew!)
+    LaunchedEffect(mediaState.positionMs, mediaState.isPlaying, mediaAnchorElapsedMs, mediaState.durationMs) {
+        val dur = mediaState.durationMs.coerceAtLeast(0L)
+        if (!isSeeking) {
+            displayPosMs = if (dur > 0L) mediaState.positionMs.coerceIn(0L, dur) else mediaState.positionMs.coerceAtLeast(0L)
+        }
+        if (mediaState.isPlaying && dur > 0L && mediaAnchorElapsedMs > 0L) {
+            while (true) {
+                delay(250L)
+                if (!isSeeking) {
+                    val elapsed = (SystemClock.elapsedRealtime() - mediaAnchorElapsedMs).coerceAtLeast(0L)
+                    displayPosMs = (mediaState.positionMs + elapsed).coerceIn(0L, dur)
+                }
             }
         }
     }
@@ -158,177 +179,269 @@ fun MusicTab(
         (displayPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
+    val artImage = remember(mediaArtBitmap) {
+        mediaArtBitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Now Playing Card
+        // Premium Now Playing Card
         Card(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-            border = BorderStroke(1.dp, GhostColors.Border),
+            border = BorderStroke(
+                1.dp,
+                if (mediaState.isPlaying) GhostColors.Primary.copy(alpha = 0.35f) else GhostColors.Border
+            ),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                if (mediaState.isPlaying) Color(0xFF0F293B) else GhostColors.Surface,
+                                GhostColors.Surface
+                            )
+                        )
+                    )
             ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = GhostColors.Primary.copy(alpha = 0.14f)
-                ) {
-                    Text(
-                        text = if (mediaState.hasActiveSession) {
-                            mediaState.appName.ifBlank { mediaState.packageName }
-                        } else {
-                            "LiteBeat Ready (Screen-Off)"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = GhostColors.Primary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                    )
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                Box(
+                Column(
                     modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(GhostColors.SurfaceElevated),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = if (mediaState.isPlaying) GhostColors.Primary else GhostColors.TextSecondary,
-                        modifier = Modifier.size(32.dp)
-                    )
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                Text(
-                    text = mediaState.title.ifBlank { "Pick a song below" },
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = GhostColors.TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (mediaState.artist.isNotBlank() || mediaState.album.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = listOf(mediaState.artist, mediaState.album)
-                            .filter { it.isNotBlank() }
-                            .joinToString(" • "),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = GhostColors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                Slider(
-                    value = effectiveFraction,
-                    onValueChange = {
-                        isSeeking = true
-                        seekFraction = it
-                    },
-                    onValueChangeFinished = {
-                        val targetMs = (seekFraction * durationMs).toLong()
-                        displayPosMs = targetMs
-                        isSeeking = false
-                        if (durationMs > 0L) onSeek(targetMs)
-                    },
-                    enabled = mediaState.hasActiveSession && durationMs > 0L,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(formatMs(if (isSeeking) (seekFraction * durationMs).toLong() else displayPosMs), style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
-                    Text(formatMs(durationMs), style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
-                }
-
-                Spacer(Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = { onLbControl("TOGGLE_SHUFFLE") }) {
-                        Icon(
-                            Icons.Rounded.Shuffle,
-                            contentDescription = "Shuffle",
-                            tint = if (lbStatus.shuffle) GhostColors.Secondary else GhostColors.TextSecondary
-                        )
-                    }
-                    IconButton(onClick = { onMediaAction(MediaAction.PREVIOUS) }, modifier = Modifier.size(50.dp)) {
-                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = GhostColors.TextPrimary, modifier = Modifier.size(32.dp))
-                    }
-                    FilledIconButton(
-                        onClick = { onMediaAction(MediaAction.PLAY_PAUSE) },
-                        modifier = Modifier.size(64.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = GhostColors.Primary,
-                            contentColor = GhostColors.OnPrimary
-                        )
+                    // Source App + Live Playing Dot
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (mediaState.isPlaying) GhostColors.Primary.copy(alpha = 0.16f) else GhostColors.SurfaceVariant
                     ) {
-                        Icon(
-                            imageVector = if (mediaState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = "Play/Pause",
-                            modifier = Modifier.size(34.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (mediaState.isPlaying) GhostColors.Secondary else GhostColors.TextSecondary)
+                            )
+                            Text(
+                                text = if (mediaState.hasActiveSession) {
+                                    val src = mediaState.appName.ifBlank { mediaState.packageName }
+                                    "$src • ${if (mediaState.isPlaying) "Playing" else "Paused"}"
+                                } else {
+                                    "Nothing Playing"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (mediaState.isPlaying) GhostColors.Primary else GhostColors.TextSecondary
+                            )
+                        }
                     }
-                    IconButton(onClick = { onMediaAction(MediaAction.NEXT) }, modifier = Modifier.size(50.dp)) {
-                        Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = GhostColors.TextPrimary, modifier = Modifier.size(32.dp))
+
+                    Spacer(Modifier.height(16.dp))
+
+                    // Album Art Cover (crossfades smoothly when art updates!)
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = GhostColors.SurfaceElevated,
+                        border = BorderStroke(1.dp, GhostColors.Border.copy(alpha = 0.7f)),
+                        shadowElevation = if (mediaState.isPlaying) 10.dp else 2.dp,
+                        modifier = Modifier.size(168.dp)
+                    ) {
+                        Crossfade(targetState = artImage, label = "albumArt") { img ->
+                            if (img != null) {
+                                Image(
+                                    bitmap = img,
+                                    contentDescription = "Album art",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(Color(0xFF1A2838), Color(0xFF131922))
+                                            )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MusicNote,
+                                        contentDescription = null,
+                                        tint = if (mediaState.isPlaying) GhostColors.Primary else GhostColors.TextSecondary,
+                                        modifier = Modifier.size(56.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
-                    IconButton(onClick = { onLbControl("CYCLE_REPEAT") }) {
-                        Icon(
-                            imageVector = if (lbStatus.repeatMode == "ONE") Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                            contentDescription = "Repeat",
-                            tint = if (lbStatus.repeatMode != "OFF") GhostColors.Secondary else GhostColors.TextSecondary
-                        )
-                    }
-                }
-                IconButton(onClick = { onLbControl("TOGGLE_FAVORITE") }) {
-                    Icon(
-                        imageVector = if (lbStatus.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = "Favorite",
-                        tint = if (lbStatus.isFavorite) GhostColors.Danger else GhostColors.TextSecondary
+
+                    Spacer(Modifier.height(16.dp))
+
+                    Text(
+                        text = mediaState.title.ifBlank { "Pick a song below" },
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = GhostColors.TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
                     )
+                    if (mediaState.artist.isNotBlank() || mediaState.album.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = listOf(mediaState.artist, mediaState.album)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" • "),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = GhostColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    // Sleek Rounded Seekbar
+                    GhostSlider(
+                        value = effectiveFraction,
+                        onValueChange = {
+                            isSeeking = true
+                            seekFraction = it
+                        },
+                        onValueChangeFinished = {
+                            val targetMs = (seekFraction * durationMs).toLong()
+                            displayPosMs = targetMs
+                            isSeeking = false
+                            if (durationMs > 0L) onSeek(targetMs)
+                        },
+                        enabled = mediaState.hasActiveSession && durationMs > 0L,
+                        activeColor = GhostColors.Primary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = formatMs(if (isSeeking) (seekFraction * durationMs).toLong() else displayPosMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = if (isSeeking) GhostColors.Primary else GhostColors.TextSecondary
+                        )
+                        Text(
+                            text = formatMs(durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GhostColors.TextSecondary
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Playback Controls
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { onLbControl("TOGGLE_SHUFFLE") }) {
+                            Icon(
+                                Icons.Rounded.Shuffle,
+                                contentDescription = "Shuffle",
+                                tint = if (lbStatus.shuffle) GhostColors.Secondary else GhostColors.TextSecondary
+                            )
+                        }
+                        IconButton(onClick = { onMediaAction(MediaAction.PREVIOUS) }, modifier = Modifier.size(50.dp)) {
+                            Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = GhostColors.TextPrimary, modifier = Modifier.size(32.dp))
+                        }
+                        FilledIconButton(
+                            onClick = { onMediaAction(MediaAction.PLAY_PAUSE) },
+                            modifier = Modifier.size(64.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = GhostColors.Primary,
+                                contentColor = GhostColors.OnPrimary
+                            )
+                        ) {
+                            Icon(
+                                imageVector = if (mediaState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "Play/Pause",
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                        IconButton(onClick = { onMediaAction(MediaAction.NEXT) }, modifier = Modifier.size(50.dp)) {
+                            Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = GhostColors.TextPrimary, modifier = Modifier.size(32.dp))
+                        }
+                        IconButton(onClick = { onLbControl("CYCLE_REPEAT") }) {
+                            Icon(
+                                imageVector = if (lbStatus.repeatMode == "ONE") Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                contentDescription = "Repeat",
+                                tint = if (lbStatus.repeatMode != "OFF") GhostColors.Secondary else GhostColors.TextSecondary
+                            )
+                        }
+                    }
+
+                    if (lbSongsTotal > 0 || lbStatus.hasSong) {
+                        IconButton(onClick = { onLbControl("TOGGLE_FAVORITE") }) {
+                            Icon(
+                                imageVector = if (lbStatus.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = "Favorite",
+                                tint = if (lbStatus.isFavorite) GhostColors.Danger else GhostColors.TextSecondary
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // Media Volume Card
+        // Sleek Media Volume Card
         Card(
             shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
+            border = BorderStroke(1.dp, GhostColors.Border.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 val maxVol = mediaState.maxVolume.coerceAtLeast(1)
                 val shownVol = if (isAdjustingVolume) volumeSlider.roundToInt() else mediaState.volume
-                Text("Redmi Media Volume ($shownVol / $maxVol)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = GhostColors.TextPrimary)
-                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Redmi Media Volume",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = GhostColors.TextPrimary
+                    )
+                    Text(
+                        "$shownVol / $maxVol",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = GhostColors.Primary
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { onAdjustVolume(-1) }) {
+                    IconButton(onClick = { onAdjustVolume(-1) }, modifier = Modifier.size(38.dp)) {
                         Icon(Icons.Rounded.VolumeDown, contentDescription = "Volume Down", tint = GhostColors.TextPrimary)
                     }
-                    Slider(
-                        value = volumeSlider.coerceIn(0f, maxVol.toFloat()),
+                    GhostSlider(
+                        value = (if (isAdjustingVolume) volumeSlider else mediaState.volume.toFloat()).coerceIn(0f, maxVol.toFloat()),
                         onValueChange = {
                             isAdjustingVolume = true
                             volumeSlider = it
@@ -338,30 +451,39 @@ fun MusicTab(
                             onSetVolume(volumeSlider.roundToInt())
                         },
                         valueRange = 0f..maxVol.toFloat(),
+                        activeColor = GhostColors.Primary,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = { onAdjustVolume(1) }) {
+                    IconButton(onClick = { onAdjustVolume(1) }, modifier = Modifier.size(38.dp)) {
                         Icon(Icons.Rounded.VolumeUp, contentDescription = "Volume Up", tint = GhostColors.TextPrimary)
                     }
                 }
             }
         }
 
-        // Direct LiteBeat Library Browser (Works EVEN WITH SCREEN OFF & LOCKED!)
+        // Collapsible LiteBeat Library Card (compact when not installed!)
         Card(
             shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-            border = BorderStroke(1.dp, GhostColors.Primary.copy(alpha = 0.35f)),
+            border = BorderStroke(
+                1.dp,
+                if (lbSongsTotal > 0) GhostColors.Primary.copy(alpha = 0.35f) else GhostColors.Border.copy(alpha = 0.5f)
+            ),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { libraryExpanded = !libraryExpanded },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Icon(Icons.Rounded.LibraryMusic, contentDescription = null, tint = GhostColors.Primary, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text("LiteBeat Library", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = GhostColors.TextPrimary)
                         Text(
-                            if (lbSongsTotal > 0) "$lbSongsTotal songs • Tap to play with screen OFF" else "Install LiteBeat (for-redmi APK) on Redmi",
+                            if (lbSongsTotal > 0) "$lbSongsTotal songs • Screen-Off ready" else "Tap to expand or install LiteBeat (for-redmi)",
                             style = MaterialTheme.typography.labelSmall,
                             color = GhostColors.TextSecondary
                         )
@@ -370,119 +492,126 @@ fun MusicTab(
                         onClick = {
                             if (libTab == LibraryTab.SONGS) onLbLoadSongs(songQuery) else onLbLoadPlaylists()
                         },
-                        enabled = isConnected
+                        enabled = isConnected,
+                        modifier = Modifier.size(36.dp)
                     ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Library", tint = GhostColors.Primary)
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Library", tint = GhostColors.Primary, modifier = Modifier.size(18.dp))
                     }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LibraryTab.entries.forEach { tab ->
-                        FilterChip(
-                            selected = libTab == tab,
-                            onClick = {
-                                selectedPlaylist = null
-                                libTab = tab
-                            },
-                            label = { Text(tab.label) }
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                    FilterChip(
-                        selected = false,
-                        onClick = { onLbPlayPlaylist(0L, true) },
-                        label = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Shuffle All")
-                            }
-                        }
+                    Icon(
+                        imageVector = if (libraryExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = GhostColors.TextSecondary
                     )
                 }
 
-                if (libTab == LibraryTab.SONGS) {
-                    OutlinedTextField(
-                        value = songQuery,
-                        onValueChange = { songQuery = it },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                        placeholder = { Text("Search song / artist...") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (lbSongs.isEmpty()) {
-                        Text(
-                            if (!isConnected) "Connect to Redmi Host to browse LiteBeat songs." else "No songs returned yet. Tap Refresh after installing LiteBeat (for-redmi).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = GhostColors.TextSecondary,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            lbSongs.take(45).forEach { song ->
-                                LbSongRow(
-                                    song = song,
-                                    onClick = { onLbPlaySong(song.id, 0L, null) }
+                AnimatedVisibility(visible = libraryExpanded) {
+                    Column(
+                        modifier = Modifier.padding(top = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LibraryTab.entries.forEach { tab ->
+                                FilterChip(
+                                    selected = libTab == tab,
+                                    onClick = {
+                                        selectedPlaylist = null
+                                        libTab = tab
+                                    },
+                                    label = { Text(tab.label) }
                                 )
                             }
+                            Spacer(Modifier.weight(1f))
+                            FilterChip(
+                                selected = false,
+                                onClick = { onLbPlayPlaylist(0L, true) },
+                                label = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Shuffle")
+                                    }
+                                }
+                            )
                         }
-                    }
-                } else {
-                    val activePl = selectedPlaylist
-                    if (activePl == null) {
-                        if (lbPlaylists.isEmpty()) {
-                            Text("Tap Refresh to load LiteBeat playlists.", style = MaterialTheme.typography.bodySmall, color = GhostColors.TextSecondary)
+
+                        if (libTab == LibraryTab.SONGS) {
+                            OutlinedTextField(
+                                value = songQuery,
+                                onValueChange = { songQuery = it },
+                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                placeholder = { Text("Search song / artist...") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (lbSongs.isEmpty()) {
+                                Text(
+                                    if (!isConnected) "Connect to Redmi Host to browse LiteBeat songs." else "No songs returned yet. Tap Refresh after installing LiteBeat (for-redmi).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = GhostColors.TextSecondary,
+                                    modifier = Modifier.padding(vertical = 6.dp)
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    lbSongs.take(45).forEach { song ->
+                                        LbSongRow(song = song, onClick = { onLbPlaySong(song.id, 0L, null) })
+                                    }
+                                }
+                            }
                         } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                lbPlaylists.forEach { pl ->
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = GhostColors.SurfaceVariant,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
-                                                selectedPlaylist = pl
-                                                onLbLoadPlaylistSongs(pl.id)
-                                            }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = GhostColors.Primary)
-                                            Spacer(Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(pl.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = GhostColors.TextPrimary)
-                                                Text("${pl.songCount} songs", style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
-                                            }
-                                            IconButton(onClick = { onLbPlayPlaylist(pl.id, false) }) {
-                                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play Playlist", tint = GhostColors.Secondary)
-                                            }
-                                            IconButton(onClick = { onLbPlayPlaylist(pl.id, true) }) {
-                                                Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle Playlist", tint = GhostColors.Primary)
+                            val activePl = selectedPlaylist
+                            if (activePl == null) {
+                                if (lbPlaylists.isEmpty()) {
+                                    Text("Tap Refresh to load LiteBeat playlists.", style = MaterialTheme.typography.bodySmall, color = GhostColors.TextSecondary)
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        lbPlaylists.forEach { pl ->
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = GhostColors.SurfaceVariant,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable {
+                                                        selectedPlaylist = pl
+                                                        onLbLoadPlaylistSongs(pl.id)
+                                                    }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = GhostColors.Primary)
+                                                    Spacer(Modifier.width(10.dp))
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(pl.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = GhostColors.TextPrimary)
+                                                        Text("${pl.songCount} songs", style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
+                                                    }
+                                                    IconButton(onClick = { onLbPlayPlaylist(pl.id, false) }) {
+                                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play Playlist", tint = GhostColors.Secondary)
+                                                    }
+                                                    IconButton(onClick = { onLbPlayPlaylist(pl.id, true) }) {
+                                                        Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle Playlist", tint = GhostColors.Primary)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
-                        }
-                    } else {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { selectedPlaylist = null }) { Text("← Playlists") }
-                            Text(activePl.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = GhostColors.TextPrimary, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { onLbPlayPlaylist(activePl.id, true) }) {
-                                Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = GhostColors.Primary)
-                            }
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            lbPlaylistSongs.take(50).forEach { song ->
-                                LbSongRow(
-                                    song = song,
-                                    onClick = { onLbPlaySong(song.id, activePl.id, null) }
-                                )
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = { selectedPlaylist = null }) { Text("← Playlists") }
+                                    Text(activePl.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = GhostColors.TextPrimary, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { onLbPlayPlaylist(activePl.id, true) }) {
+                                        Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle", tint = GhostColors.Primary)
+                                    }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    lbPlaylistSongs.take(50).forEach { song ->
+                                        LbSongRow(song = song, onClick = { onLbPlaySong(song.id, activePl.id, null) })
+                                    }
+                                }
                             }
                         }
                     }
@@ -490,18 +619,29 @@ fun MusicTab(
             }
         }
 
-        // Quick App Launch Chips
+        // Quick App Launch Chips (fixed spacing so subtitle never collides with Auto-Play!)
         Card(
             shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
+            border = BorderStroke(1.dp, GhostColors.Border.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Quick Launch on Redmi", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = GhostColors.TextPrimary)
-                        Text("Tap to launch • Long-press to remove", style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "Tap to open • Long-press to remove",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GhostColors.TextSecondary,
+                            maxLines = 2
+                        )
                     }
+                    Spacer(Modifier.width(14.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Auto-Play", style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
                         Spacer(Modifier.width(6.dp))

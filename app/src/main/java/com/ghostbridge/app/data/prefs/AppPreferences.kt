@@ -27,6 +27,7 @@ data class UserSettings(
     val highBatteryThreshold: Int = 90,
     val autoConnectEnabled: Boolean = true,
     val useExternalScrcpy: Boolean = false,
+    val autoStopHotspotOnMirrorExit: Boolean = false,
     val mirrorMaxSize: Int = 720, // 0 = Native, 480, 640, 720, 1080
     val mirrorMaxFps: Int = 30,  // 24, 30, 60
     val mirrorBitRate: Int = 2_000_000, // 1M, 2M, 4M, 8M
@@ -63,6 +64,7 @@ class AppPreferences(private val context: Context) {
         val HIGH_BATTERY = intPreferencesKey("high_battery_threshold")
         val AUTO_CONNECT = booleanPreferencesKey("auto_connect_enabled")
         val EXTERNAL_SCRCPY = booleanPreferencesKey("use_external_scrcpy")
+        val AUTO_STOP_HOTSPOT = booleanPreferencesKey("auto_stop_hotspot_on_exit")
         val MIRROR_MAX_SIZE = intPreferencesKey("mirror_max_size")
         val MIRROR_MAX_FPS = intPreferencesKey("mirror_max_fps")
         val MIRROR_BITRATE = intPreferencesKey("mirror_bitrate")
@@ -106,6 +108,7 @@ class AppPreferences(private val context: Context) {
             highBatteryThreshold = (prefs[Keys.HIGH_BATTERY] ?: 90).coerceIn(60, 100),
             autoConnectEnabled = prefs[Keys.AUTO_CONNECT] ?: true,
             useExternalScrcpy = prefs[Keys.EXTERNAL_SCRCPY] ?: false,
+            autoStopHotspotOnMirrorExit = prefs[Keys.AUTO_STOP_HOTSPOT] ?: false,
             mirrorMaxSize = prefs[Keys.MIRROR_MAX_SIZE] ?: 720,
             mirrorMaxFps = (prefs[Keys.MIRROR_MAX_FPS] ?: 30).coerceIn(15, 60),
             mirrorBitRate = (prefs[Keys.MIRROR_BITRATE] ?: 2_000_000).coerceIn(500_000, 12_000_000),
@@ -118,7 +121,7 @@ class AppPreferences(private val context: Context) {
             peekQuality = (prefs[Keys.PEEK_QUALITY] ?: 35).coerceIn(10, 85),
             peekFormat = prefs[Keys.PEEK_FORMAT] ?: "WEBP",
             peekGrayscale = prefs[Keys.PEEK_GRAYSCALE] ?: false,
-            peekAutoIntervalMs = (prefs[Keys.PEEK_AUTO_INTERVAL] ?: 1000L).coerceIn(250L, 5000L),
+            peekAutoIntervalMs = (prefs[Keys.PEEK_AUTO_INTERVAL] ?: 250L).coerceIn(120L, 5000L),
             quickApps = quickApps
         )
     }
@@ -151,6 +154,10 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setUseExternalScrcpy(enabled: Boolean) {
         context.dataStore.edit { it[Keys.EXTERNAL_SCRCPY] = enabled }
+    }
+
+    suspend fun setAutoStopHotspotOnMirrorExit(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_STOP_HOTSPOT] = enabled }
     }
 
     suspend fun setMirrorQuality(maxSize: Int, maxFps: Int, bitRate: Int) {
@@ -191,7 +198,7 @@ class AppPreferences(private val context: Context) {
             it[Keys.PEEK_QUALITY] = quality.coerceIn(10, 85)
             it[Keys.PEEK_FORMAT] = format
             it[Keys.PEEK_GRAYSCALE] = grayscale
-            it[Keys.PEEK_AUTO_INTERVAL] = autoIntervalMs.coerceIn(250L, 5000L)
+            it[Keys.PEEK_AUTO_INTERVAL] = autoIntervalMs.coerceIn(120L, 5000L)
         }
     }
 

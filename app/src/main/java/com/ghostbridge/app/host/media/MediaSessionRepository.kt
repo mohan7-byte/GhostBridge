@@ -8,6 +8,7 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentHashMap
 
 object MediaSessionRepository {
     private const val TAG = "Media"
@@ -33,11 +35,18 @@ object MediaSessionRepository {
     val albumArt: StateFlow<MediaArtPayload?> = _albumArt.asStateFlow()
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val notifIconByPkg = ConcurrentHashMap<String, Bitmap>()
+    private val notifArtHashByPkg = ConcurrentHashMap<String, Int>()
+
     private var appContext: Context? = null
     private var sessionManager: MediaSessionManager? = null
     private var activeController: MediaController? = null
     private var listenerRegistered = false
-    private var lastArtHash: String = ""
+
+    private var lastTrackKey: String = ""
+    private var lastArtSourceSignature: Int = 0
+    private var lastArtHashSent: String = ""
+    private var retryToken: Int = 0
 
     private val sessionsChangedListener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
         updateActiveController(list.orEmpty())
@@ -79,6 +88,7 @@ object MediaSessionRepository {
     }
 
     fun stop() {
+        mainHandler.removeCallbacksAndMessages(null)
         runCatching {
             if (listenerRegistered) {
                 sessionManager?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
@@ -87,6 +97,26 @@ object MediaSessionRepository {
         listenerRegistered = false
         activeController?.unregisterCallback(controllerCallback)
         activeController = null
+    }
+
+    /**
+     * Captures album art attached to a player's MediaStyle notification largeIcon as a rock-solid
+     * fallback (fixes Metrolist, YouTube Music, and other players that omit METADATA_KEY_ALBUM_ART
+     * or load cover art asynchronously!).
+     */
+    fun onMediaNotificationIcon(packageName: String, bitmap: Bitmap) {
+        val scaled = scaleDownCopy(bitmap, maxPx = 224) ?: return
+        val sig = quickBitmapSignature(scaled)
+        val prevSig = notifArtHashByPkg[packageName]
+        if (prevSig == sig && notifIconByPkg[packageName]?.isRecycled == false) {
+            scaled.recycle()
+            return
+        }
+        notifArtHashByPkg[packageName] = sig
+        notifIconByPkg[packageName] = scaled
+        if (activeController?.packageName == packageName) {
+            mainHandler.post { pushCurrentState() }
+        }
     }
 
     fun refreshSessions() {
@@ -106,11 +136,9 @@ object MediaSessionRepository {
     }
 
     fun resetArtCache() {
-        lastArtHash = ""
-        _albumArt.value?.let {
-            // Re-emit latest art on reconnect
-            lastArtHash = it.hash
-        }
+        lastArtSourceSignature = 0
+        lastArtHashSent = ""
+        mainHandler.post { pushCurrentState() }
     }
 
     private fun updateActiveController(sessions: List<MediaController>) {
@@ -130,11 +158,6 @@ object MediaSessionRepository {
         pushCurrentState()
     }
 
-    /**
-     * Dispatches media transport control. Returns (handled, message).
-     * When no active MediaSession exists yet (cold start), falls back to AudioManager media key
-     * dispatch — callers can additionally run Shizuku `input keyevent 126` if desired.
-     */
     fun dispatch(action: MediaAction): Pair<Boolean, String> {
         refreshSessions()
         val ctrl = activeController
@@ -227,33 +250,49 @@ object MediaSessionRepository {
         val basePos = pb?.position?.coerceAtLeast(0L) ?: 0L
         val computedPos = if (isPlaying && pb != null && pb.lastPositionUpdateTime > 0L) {
             val delta = (SystemClock.elapsedRealtime() - pb.lastPositionUpdateTime).coerceAtLeast(0L)
-            (basePos + (delta * pb.playbackSpeed).toLong()).coerceAtLeast(0L)
+            val speed = pb.playbackSpeed.takeIf { it > 0f } ?: 1f
+            (basePos + (delta * speed).toLong()).coerceAtLeast(0L)
         } else {
             basePos
         }
         val duration = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
 
-        // Compress album art thumbnail once per track change
         val trackKey = "$pkg|$title|$artist|$album"
-        var artHash = lastArtHash
-        if (trackKey != lastArtHash) {
-            val bmp = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+        if (trackKey != lastTrackKey) {
+            lastTrackKey = trackKey
+            lastArtSourceSignature = 0
+            lastArtHashSent = ""
+            // Schedule async retries because Metrolist / Spotify often deliver cover art 200-1400ms later!
+            val myToken = ++retryToken
+            mainHandler.postDelayed({ if (retryToken == myToken) pushCurrentState() }, 650L)
+            mainHandler.postDelayed({ if (retryToken == myToken) pushCurrentState() }, 1600L)
+        }
+
+        // Prefer MediaMetadata bitmaps, falling back to MediaStyle notification largeIcon!
+        val metaBmp = runCatching {
+            meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
                 ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
                 ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-            if (bmp != null) {
-                val encoded = encodeThumbnail(bmp, maxPx = 192, quality = 70)
+        }.getOrNull()
+        val chosenBmp = metaBmp ?: notifIconByPkg[pkg]?.takeIf { !it.isRecycled }
+
+        var artHash = ""
+        if (chosenBmp != null) {
+            val sourceSig = (trackKey.hashCode() * 31) + quickBitmapSignature(chosenBmp)
+            if (sourceSig != lastArtSourceSignature || lastArtHashSent.isEmpty()) {
+                val encoded = encodeThumbnailAdaptive(chosenBmp, maxPx = 224)
                 if (encoded != null) {
-                    artHash = trackKey.hashCode().toUInt().toString(16)
-                    lastArtHash = trackKey
-                    _albumArt.value = MediaArtPayload(hash = artHash, base64Jpeg = encoded)
+                    val computedHash = "${trackKey.hashCode().toUInt().toString(16)}_${encoded.first}"
+                    lastArtSourceSignature = sourceSig
+                    lastArtHashSent = computedHash
+                    artHash = computedHash
+                    _albumArt.value = MediaArtPayload(hash = computedHash, base64Jpeg = encoded.second)
                 }
             } else {
-                artHash = ""
-                lastArtHash = trackKey
-                _albumArt.value = null
+                artHash = lastArtHashSent
             }
         } else {
-            artHash = _albumArt.value?.hash.orEmpty()
+            artHash = ""
         }
 
         _mediaState.value = MediaState(
@@ -273,20 +312,76 @@ object MediaSessionRepository {
         )
     }
 
-    private fun encodeThumbnail(source: Bitmap, maxPx: Int, quality: Int): String? {
+    private fun scaleDownCopy(source: Bitmap, maxPx: Int): Bitmap? {
         return runCatching {
-            val w = source.width
-            val h = source.height
-            if (w <= 0 || h <= 0) return null
-            val scale = minOf(maxPx.toFloat() / w, maxPx.toFloat() / h, 1f)
-            val targetW = (w * scale).toInt().coerceAtLeast(1)
-            val targetH = (h * scale).toInt().coerceAtLeast(1)
+            if (source.isRecycled || source.width <= 0 || source.height <= 0) return null
+            val scale = minOf(maxPx.toFloat() / source.width, maxPx.toFloat() / source.height, 1f)
+            val tw = (source.width * scale).toInt().coerceAtLeast(1)
+            val th = (source.height * scale).toInt().coerceAtLeast(1)
+            if (scale < 1f) {
+                Bitmap.createScaledBitmap(source, tw, th, true)
+            } else {
+                source.copy(Bitmap.Config.ARGB_8888, false)
+            }
+        }.getOrNull()
+    }
+
+    private fun quickBitmapSignature(bmp: Bitmap): Int {
+        return runCatching {
+            val w = bmp.width
+            val h = bmp.height
+            var hash = w * 31 + h
+            val xs = intArrayOf(w / 5, w / 2, (w * 4) / 5)
+            val ys = intArrayOf(h / 5, h / 2, (h * 4) / 5)
+            for (y in ys) {
+                for (x in xs) {
+                    val sx = x.coerceIn(0, (w - 1).coerceAtLeast(0))
+                    val sy = y.coerceIn(0, (h - 1).coerceAtLeast(0))
+                    hash = hash * 31 + bmp.getPixel(sx, sy)
+                }
+            }
+            hash
+        }.getOrDefault(0)
+    }
+
+    /**
+     * Adaptive WebP/JPEG thumbnail encoder guaranteed to fit inside Bluetooth RFCOMM packets (<= 32 KB).
+     * Returns (byteSize, base64).
+     */
+    private fun encodeThumbnailAdaptive(source: Bitmap, maxPx: Int): Pair<Int, String>? {
+        return runCatching {
+            if (source.isRecycled || source.width <= 0 || source.height <= 0) return null
+            val scale = minOf(maxPx.toFloat() / source.width, maxPx.toFloat() / source.height, 1f)
+            val targetW = (source.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (source.height * scale).toInt().coerceAtLeast(1)
             val scaled = if (scale < 1f) Bitmap.createScaledBitmap(source, targetW, targetH, true) else source
-            val baos = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-            val bytes = baos.toByteArray()
-            if (bytes.size > 24 * 1024) return null // Guard Bluetooth packet size
-            Base64.encodeToString(bytes, Base64.NO_WRAP)
+
+            val webpFmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.WEBP
+            }
+
+            val attempts = listOf(
+                webpFmt to 78,
+                webpFmt to 58,
+                webpFmt to 40,
+                Bitmap.CompressFormat.JPEG to 65,
+                Bitmap.CompressFormat.JPEG to 45
+            )
+            var result: Pair<Int, String>? = null
+            for ((fmt, q) in attempts) {
+                val baos = ByteArrayOutputStream(8 * 1024)
+                scaled.compress(fmt, q, baos)
+                val bytes = baos.toByteArray()
+                if (bytes.isNotEmpty() && bytes.size <= 32 * 1024) {
+                    result = bytes.size to Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    break
+                }
+            }
+            if (scaled !== source) scaled.recycle()
+            result
         }.getOrNull()
     }
 

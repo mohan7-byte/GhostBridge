@@ -54,6 +54,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -159,6 +160,12 @@
         <!-- Samsung Shade Media Notification Actions (Controller) -->
         <receiver
             android:name=".controller.MediaNotifActionReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <!-- Samsung Heads-Up Incoming / Active Call Notification Actions (Controller) -->
+        <receiver
+            android:name=".controller.CallNotifActionReceiver"
             android:enabled="true"
             android:exported="false" />
 
