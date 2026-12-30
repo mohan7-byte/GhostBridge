@@ -10,8 +10,13 @@ import com.ghostbridge.app.data.log.DiagnosticLog
 import com.ghostbridge.app.data.model.AlertEventPayload
 import com.ghostbridge.app.data.model.BluetoothDeviceInfo
 import com.ghostbridge.app.data.model.BoolTogglePayload
+import com.ghostbridge.app.data.model.BridgeCallState
 import com.ghostbridge.app.data.model.BridgeEnvelope
+import com.ghostbridge.app.data.model.BridgeIncomingPayload
 import com.ghostbridge.app.data.model.BridgeJson
+import com.ghostbridge.app.data.model.BridgeOutgoingCallPayload
+import com.ghostbridge.app.data.model.BridgeSetupForwardingPayload
+import com.ghostbridge.app.data.model.BridgeStateUpdatePayload
 import com.ghostbridge.app.data.model.CallActionPayload
 import com.ghostbridge.app.data.model.CallActionType
 import com.ghostbridge.app.data.model.CallLogEntry
@@ -19,6 +24,7 @@ import com.ghostbridge.app.data.model.CallLogQueryPayload
 import com.ghostbridge.app.data.model.CallLogResultPayload
 import com.ghostbridge.app.data.model.CallStatePayload
 import com.ghostbridge.app.data.model.ClipboardPayload
+import com.ghostbridge.app.data.model.CloseAppPayload
 import com.ghostbridge.app.data.model.CommandResultPayload
 import com.ghostbridge.app.data.model.ConnectionState
 import com.ghostbridge.app.data.model.ContactEntry
@@ -40,10 +46,18 @@ import com.ghostbridge.app.data.model.LbSongsResultPayload
 import com.ghostbridge.app.data.model.LbStatusPayload
 import com.ghostbridge.app.data.model.MediaAction
 import com.ghostbridge.app.data.model.MediaArtPayload
+import com.ghostbridge.app.data.model.MediaBrowseRequestPayload
+import com.ghostbridge.app.data.model.MediaBrowseResultPayload
 import com.ghostbridge.app.data.model.MediaControlPayload
+import com.ghostbridge.app.data.model.MediaPlayIdPayload
+import com.ghostbridge.app.data.model.MediaQueuePayload
+import com.ghostbridge.app.data.model.MediaSearchPlayPayload
 import com.ghostbridge.app.data.model.MediaSeekPayload
+import com.ghostbridge.app.data.model.MediaSkipQueuePayload
 import com.ghostbridge.app.data.model.MediaState
 import com.ghostbridge.app.data.model.MessageType
+import com.ghostbridge.app.data.model.RecentAppEntry
+import com.ghostbridge.app.data.model.RecentAppsResultPayload
 import com.ghostbridge.app.data.model.MirrorPhase
 import com.ghostbridge.app.data.model.MirrorStatusPayload
 import com.ghostbridge.app.data.model.NotificationActionPayload
@@ -92,6 +106,9 @@ class ControllerManager(
     private val alertNotifier = AlertNotifier(context)
     private val mediaNotifier = MediaNotificationController(context)
     private val callNotifier = CallNotifier(context)
+    val callBridge = ControllerCallBridgeManager(context, scope).also {
+        ControllerCallBridgeManager.activeInstance = it
+    }
 
     val connectionState: StateFlow<ConnectionState> = btClient.connectionState
 
@@ -107,6 +124,18 @@ class ControllerManager(
 
     private val _mediaArtBitmap = MutableStateFlow<Bitmap?>(null)
     val mediaArtBitmap: StateFlow<Bitmap?> = _mediaArtBitmap.asStateFlow()
+
+    private val _mediaQueue = MutableStateFlow(MediaQueuePayload())
+    val mediaQueue: StateFlow<MediaQueuePayload> = _mediaQueue.asStateFlow()
+
+    private val _mediaBrowseResult = MutableStateFlow<MediaBrowseResultPayload?>(null)
+    val mediaBrowseResult: StateFlow<MediaBrowseResultPayload?> = _mediaBrowseResult.asStateFlow()
+
+    private val _recentApps = MutableStateFlow<List<RecentAppEntry>>(emptyList())
+    val recentApps: StateFlow<List<RecentAppEntry>> = _recentApps.asStateFlow()
+
+    private val _bridgeState = MutableStateFlow(BridgeStateUpdatePayload())
+    val bridgeState: StateFlow<BridgeStateUpdatePayload> = _bridgeState.asStateFlow()
 
     @Volatile
     private var seekHoldUntilElapsedMs = 0L
@@ -263,6 +292,26 @@ class ControllerManager(
         )
     }
 
+    fun skipToQueueItem(queueId: Long) = sendEnvelope(
+        BridgeJson.envelope(MessageType.MEDIA_SKIP_TO_QUEUE, MediaSkipQueuePayload(queueId)),
+        "Skip to song"
+    )
+
+    fun searchAndPlayMedia(query: String, packageName: String = "") = sendEnvelope(
+        BridgeJson.envelope(MessageType.MEDIA_SEARCH_PLAY, MediaSearchPlayPayload(query, packageName)),
+        "Search music"
+    )
+
+    fun browseMedia(packageName: String = "", parentId: String = "") = sendEnvelope(
+        BridgeJson.envelope(MessageType.MEDIA_BROWSE_REQUEST, MediaBrowseRequestPayload(packageName, parentId)),
+        "Browse music app"
+    )
+
+    fun playMediaId(packageName: String, mediaId: String) = sendEnvelope(
+        BridgeJson.envelope(MessageType.MEDIA_PLAY_ID, MediaPlayIdPayload(packageName, mediaId)),
+        "Play item"
+    )
+
     fun setMediaVolume(volume: Int) {
         _mediaState.value = _mediaState.value.copy(volume = volume)
         _telemetry.value = _telemetry.value.copy(mediaVolume = volume)
@@ -312,6 +361,14 @@ class ControllerManager(
         sendEnvelope(
             BridgeJson.envelope(MessageType.SET_HOTSPOT, BoolTogglePayload(enabled)),
             "Hotspot"
+        )
+    }
+
+    fun setUsbTether(enabled: Boolean) {
+        _telemetry.value = _telemetry.value.copy(usbTetherEnabled = enabled)
+        sendEnvelope(
+            BridgeJson.envelope(MessageType.SET_USB_TETHER, BoolTogglePayload(enabled)),
+            "USB Tethering"
         )
     }
 
@@ -368,6 +425,23 @@ class ControllerManager(
         _telemetry.value = _telemetry.value.copy(screenInteractive = false, keyguardLocked = true)
         sendEmpty(MessageType.LOCK_PHONE, "Lock Phone")
     }
+
+    fun wakePhone() {
+        _telemetry.value = _telemetry.value.copy(screenInteractive = true)
+        sendEmpty(MessageType.WAKE_PHONE, "Wake OS")
+    }
+
+    fun loadRecentApps() = sendEmpty(MessageType.GET_RECENT_APPS, "Recent apps")
+
+    fun closeRecentApp(entry: RecentAppEntry) {
+        _recentApps.update { list -> list.filterNot { it.packageName == entry.packageName } }
+        sendEnvelope(
+            BridgeJson.envelope(MessageType.CLOSE_APP, CloseAppPayload(entry.packageName, entry.taskId)),
+            "Close app"
+        )
+    }
+
+    fun clearRecentApps() = sendEmpty(MessageType.CLEAR_RECENT_APPS, "Clear recent apps")
 
     // --- Bluetooth Peek Mode (Zero Hotspot) ---
     fun capturePeek(
@@ -470,11 +544,11 @@ class ControllerManager(
         when (action) {
             CallActionType.TOGGLE_MUTE -> {
                 _callState.value = _callState.value.copy(isMuted = !_callState.value.isMuted)
-                callNotifier.update(_callState.value)
+                callNotifier.update(_callState.value, latestSettings.callBridgeEnabled)
             }
             CallActionType.TOGGLE_SPEAKER -> {
                 _callState.value = _callState.value.copy(isSpeakerOn = !_callState.value.isSpeakerOn)
-                callNotifier.update(_callState.value)
+                callNotifier.update(_callState.value, latestSettings.callBridgeEnabled)
             }
             CallActionType.REJECT_OR_END -> {
                 // Keep state until Host confirms or user taps Dismiss X
@@ -486,6 +560,73 @@ class ControllerManager(
             "Call action"
         )
     }
+
+    // --- Hybrid Remote Call Audio Bridge ---
+    fun startBridgedOutgoingCall(targetNumber: String) {
+        val hostNum = latestSettings.hostPhoneNumber.trim()
+        val ctrlNum = latestSettings.controllerPhoneNumber.trim()
+        if (ctrlNum.isBlank()) {
+            _toastEvents.tryEmit("Set Samsung (Controller) number in Call Bridge Settings first")
+            return
+        }
+        callBridge.expectCall(
+            expectedCallerNumber = hostNum,
+            hostNumberFallback = hostNum,
+            action = ExpectedBridgeAction.AUTO_ANSWER,
+            ttlMs = 25_000L
+        )
+        _bridgeState.value = BridgeStateUpdatePayload(
+            state = BridgeCallState.DIALING_CONTROLLER,
+            message = "Calling Samsung to bridge audio...",
+            targetNumber = targetNumber
+        )
+        sendEnvelope(
+            BridgeJson.envelope(
+                MessageType.BRIDGE_OUTGOING_CALL,
+                BridgeOutgoingCallPayload(targetNumber = targetNumber, controllerNumber = ctrlNum)
+            ),
+            "Bridged outgoing call"
+        )
+    }
+
+    fun acceptBridgedIncoming(callerNumber: String = _callState.value.number) {
+        callBridge.expectCall(
+            expectedCallerNumber = callerNumber,
+            hostNumberFallback = latestSettings.hostPhoneNumber,
+            action = ExpectedBridgeAction.AUTO_ANSWER,
+            ttlMs = 18_000L
+        )
+        callNotifier.cancelAll()
+        sendEnvelope(
+            BridgeJson.envelope(MessageType.BRIDGE_INCOMING_ACCEPT, BridgeIncomingPayload(callerNumber)),
+            "Bridge accept"
+        )
+    }
+
+    fun declineBridgedIncoming(callerNumber: String = _callState.value.number) {
+        callBridge.expectCall(
+            expectedCallerNumber = callerNumber,
+            hostNumberFallback = latestSettings.hostPhoneNumber,
+            action = ExpectedBridgeAction.AUTO_REJECT,
+            ttlMs = 18_000L
+        )
+        callNotifier.cancelAll()
+        sendEnvelope(
+            BridgeJson.envelope(MessageType.BRIDGE_INCOMING_DECLINE, BridgeIncomingPayload(callerNumber)),
+            "Bridge decline"
+        )
+    }
+
+    fun hangupBridgeAll() {
+        callBridge.clearExpectation()
+        _bridgeState.value = BridgeStateUpdatePayload()
+        sendEmpty(MessageType.BRIDGE_HANGUP_ALL, "Hangup bridge")
+    }
+
+    fun setupHostForwarding(ussdCode: String) = sendEnvelope(
+        BridgeJson.envelope(MessageType.BRIDGE_SETUP_FORWARDING, BridgeSetupForwardingPayload(ussdCode)),
+        "Setup forwarding"
+    )
 
     fun dismissCallOverlay() {
         _callState.value = CallStatePayload()
@@ -630,6 +771,29 @@ class ControllerManager(
                 }
             }
 
+            MessageType.MEDIA_QUEUE -> {
+                val q = runCatching { BridgeJson.decodePayload<MediaQueuePayload>(envelope) }.getOrNull() ?: return
+                _mediaQueue.value = q
+            }
+
+            MessageType.MEDIA_BROWSE_RESULT -> {
+                val res = runCatching { BridgeJson.decodePayload<MediaBrowseResultPayload>(envelope) }.getOrNull() ?: return
+                _mediaBrowseResult.value = res
+            }
+
+            MessageType.RECENT_APPS_RESULT -> {
+                val res = runCatching { BridgeJson.decodePayload<RecentAppsResultPayload>(envelope) }.getOrNull() ?: return
+                _recentApps.value = res.apps
+            }
+
+            MessageType.BRIDGE_STATE_UPDATE -> {
+                val bs = runCatching { BridgeJson.decodePayload<BridgeStateUpdatePayload>(envelope) }.getOrNull() ?: return
+                _bridgeState.value = bs
+                if (bs.state == BridgeCallState.FAILED && bs.message.isNotBlank()) {
+                    _toastEvents.emit(bs.message)
+                }
+            }
+
             MessageType.CLIPBOARD_DATA -> {
                 val payload = runCatching { BridgeJson.decodePayload<ClipboardPayload>(envelope) }.getOrNull() ?: return
                 if (payload.text.isEmpty()) {
@@ -649,7 +813,14 @@ class ControllerManager(
                 if (!res.success && res.message.isNotBlank()) {
                     _toastEvents.emit("Error: ${res.message}")
                     DiagnosticLog.error(tag, "${res.action}: ${res.message}")
-                } else if ((res.action == MessageType.TEST_SCREEN_OFF || res.action == MessageType.RESTART_SHIZUKU) && res.message.isNotBlank()) {
+                } else if (res.action in setOf(
+                        MessageType.TEST_SCREEN_OFF,
+                        MessageType.RESTART_SHIZUKU,
+                        MessageType.CLEAR_RECENT_APPS,
+                        MessageType.BRIDGE_SETUP_FORWARDING,
+                        MessageType.MEDIA_SEARCH_PLAY
+                    ) && res.message.isNotBlank()
+                ) {
                     _toastEvents.emit(res.message)
                 }
             }
@@ -667,7 +838,7 @@ class ControllerManager(
             MessageType.CALL_STATE -> {
                 val state = runCatching { BridgeJson.decodePayload<CallStatePayload>(envelope) }.getOrNull() ?: return
                 _callState.value = state
-                callNotifier.update(state)
+                callNotifier.update(state, latestSettings.callBridgeEnabled)
             }
 
             MessageType.ALERT_EVENT -> {

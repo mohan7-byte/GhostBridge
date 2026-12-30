@@ -337,6 +337,37 @@ class HostTelecomController(
         }
     }
 
+    /**
+     * Dials a USSD/MMI forwarding code on Redmi, strictly encoding `#` as `%23` so Android
+     * doesn't strip the trailing hash on Airtel/Vi/BSNL codes like `**67*<num>#` or `##67#`.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun dialUssd(rawCode: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val cleaned = rawCode.trim().filter { it.isDigit() || it in "*#+" }
+        if (cleaned.isBlank()) return@withContext false to "Invalid USSD code"
+        val encoded = cleaned.replace("#", "%23")
+
+        if (shizukuManager.status.value.serviceBound) {
+            val out = shizukuManager.execShell("am start -a android.intent.action.CALL -d 'tel:$encoded'")
+            if (!out.startsWith("ERROR:") && !out.contains("Error:")) {
+                DiagnosticLog.info(tag, "Dialed USSD via Shizuku: $cleaned")
+                return@withContext true to "Sent $cleaned on Redmi"
+            }
+        }
+
+        if (PermissionHelper.hasCallPhonePermission(context) && telecomManager != null) {
+            val ok = runCatching {
+                telecomManager.placeCall(Uri.parse("tel:$encoded"), Bundle())
+                true
+            }.getOrDefault(false)
+            if (ok) {
+                DiagnosticLog.info(tag, "Dialed USSD via Telecom: $cleaned")
+                return@withContext true to "Sent $cleaned on Redmi"
+            }
+        }
+        false to "Grant CALL_PHONE or start Shizuku on Redmi"
+    }
+
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
     suspend fun performAction(action: CallActionType): Pair<Boolean, String> = withContext(Dispatchers.IO) {

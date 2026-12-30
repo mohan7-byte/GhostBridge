@@ -397,6 +397,41 @@ class ShizukuManager {
         }
     }
 
+    suspend fun wakePhone(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val svc = userService ?: return@withContext (false to "Shizuku UserService not bound")
+        runCatching {
+            val ok = svc.wakePhone()
+            ok to if (ok) "Phone OS woken" else svc.lastError.ifBlank { "Wake OS failed" }
+        }.getOrElse {
+            false to (it.message ?: "Remote exception")
+        }
+    }
+
+    suspend fun setUsbTethering(enabled: Boolean): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val svc = userService ?: return@withContext (false to "Shizuku UserService not bound")
+        runCatching {
+            val ok = svc.setUsbTetheringEnabled(enabled)
+            ok to if (ok) "USB Tethering ${if (enabled) "ON" else "OFF"}" else svc.lastError.ifBlank { "USB tether failed (plug USB cable first)" }
+        }.getOrElse {
+            false to (it.message ?: "Remote exception")
+        }
+    }
+
+    suspend fun listRecentAppsJson(): String = withContext(Dispatchers.IO) {
+        val svc = userService ?: return@withContext "[]"
+        runCatching { svc.listRecentApps().orEmpty().ifBlank { "[]" } }.getOrDefault("[]")
+    }
+
+    suspend fun closeApp(packageName: String, taskId: Int): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val svc = userService ?: return@withContext (false to "Shizuku UserService not bound")
+        runCatching {
+            val ok = svc.closeApp(packageName, taskId)
+            ok to if (ok) "Closed $packageName" else svc.lastError.ifBlank { "Close failed" }
+        }.getOrElse {
+            false to (it.message ?: "Remote exception")
+        }
+    }
+
     suspend fun captureScreenPeek(
         fullW: Int,
         fullH: Int,

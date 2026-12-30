@@ -294,6 +294,21 @@ class HostDeviceControls(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    fun isUsbTetheringEnabled(): Boolean {
+        return runCatching {
+            val interfaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return false
+            while (interfaces.hasMoreElements()) {
+                val nif = interfaces.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                val name = nif.name.lowercase()
+                if (name.startsWith("rndis") || name.startsWith("usb") || name.startsWith("ncm")) {
+                    return true
+                }
+            }
+            false
+        }.getOrDefault(false)
+    }
+
     @SuppressLint("MissingPermission")
     fun readSignalAndNetwork(): Pair<Int, String> {
         val level = runCatching {

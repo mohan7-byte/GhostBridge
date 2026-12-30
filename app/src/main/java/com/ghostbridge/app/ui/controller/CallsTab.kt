@@ -34,8 +34,10 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,6 +71,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ghostbridge.app.data.model.BridgeCallState
+import com.ghostbridge.app.data.model.BridgeStateUpdatePayload
 import com.ghostbridge.app.data.model.CallActionType
 import com.ghostbridge.app.data.model.CallLogEntry
 import com.ghostbridge.app.data.model.CallLogType
@@ -90,8 +94,12 @@ private enum class CallsSubTab(val label: String) {
 @Composable
 fun CallsTab(
     isConnected: Boolean,
+    bridgeEnabled: Boolean,
+    bridgeState: BridgeStateUpdatePayload,
     contacts: List<ContactEntry>,
     callLog: List<CallLogEntry>,
+    onOpenBridgeSettings: () -> Unit,
+    onHangupBridge: () -> Unit,
     onSearchContacts: (String) -> Unit,
     onLoadCallLog: () -> Unit,
     onDial: (String) -> Unit
@@ -122,6 +130,96 @@ fun CallsTab(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Audio Bridge Pill & Live Conference State Banner
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                onClick = onOpenBridgeSettings,
+                shape = RoundedCornerShape(50),
+                color = if (bridgeEnabled) GhostColors.Secondary.copy(alpha = 0.16f) else GhostColors.SurfaceVariant,
+                border = BorderStroke(
+                    1.dp,
+                    if (bridgeEnabled) GhostColors.Secondary.copy(alpha = 0.5f) else GhostColors.Border.copy(alpha = 0.6f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.PhoneInTalk,
+                        contentDescription = null,
+                        tint = if (bridgeEnabled) GhostColors.Secondary else GhostColors.TextSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (bridgeEnabled) "Samsung Audio Bridge ON" else "Direct Redmi Call",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (bridgeEnabled) GhostColors.Secondary else GhostColors.TextSecondary
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = onOpenBridgeSettings, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.Tune, contentDescription = "Bridge Settings", tint = GhostColors.Primary, modifier = Modifier.size(18.dp))
+            }
+        }
+
+        if (bridgeState.state != BridgeCallState.IDLE) {
+            val isError = bridgeState.state == BridgeCallState.FAILED
+            val isLive = bridgeState.state == BridgeCallState.BRIDGED
+            val bannerColor = when {
+                isError -> GhostColors.Danger
+                isLive -> GhostColors.Secondary
+                else -> GhostColors.Primary
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = bannerColor.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when (bridgeState.state) {
+                                BridgeCallState.DIALING_CONTROLLER -> "Calling Samsung..."
+                                BridgeCallState.CONTROLLER_CONNECTED -> "Samsung Connected"
+                                BridgeCallState.DIALING_TARGET -> "Dialing ${bridgeState.targetNumber}..."
+                                BridgeCallState.MERGING -> "Merging Calls..."
+                                BridgeCallState.BRIDGED -> "Bridged Live (Samsung Audio)"
+                                BridgeCallState.FAILED -> "Bridge Failed"
+                                BridgeCallState.IDLE -> ""
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = bannerColor
+                        )
+                        if (bridgeState.message.isNotBlank()) {
+                            Text(bridgeState.message, style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
+                        }
+                    }
+                    Button(
+                        onClick = onHangupBridge,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = GhostColors.Danger, contentColor = GhostColors.TextPrimary)
+                    ) {
+                        Text("Hangup", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -542,7 +640,10 @@ private fun RecentCallsView(
 @Composable
 fun ActiveCallOverlay(
     callState: CallStatePayload,
+    bridgeModeEnabled: Boolean = false,
     onAction: (CallActionType) -> Unit,
+    onBridgeAccept: () -> Unit = {},
+    onBridgeDecline: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     if (callState.state == CallStatus.IDLE) return
@@ -617,17 +718,40 @@ fun ActiveCallOverlay(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (callState.state == CallStatus.RINGING) {
-                    Button(
-                        onClick = { onAction(CallActionType.ACCEPT) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = GhostColors.Secondary,
-                            contentColor = GhostColors.OnSecondary
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Accept")
+                    if (bridgeModeEnabled) {
+                        Button(
+                            onClick = onBridgeAccept,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = GhostColors.Secondary,
+                                contentColor = GhostColors.OnSecondary
+                            ),
+                            modifier = Modifier.weight(1.2f)
+                        ) {
+                            Text("Answer Here", style = MaterialTheme.typography.labelSmall)
+                        }
+                        Button(
+                            onClick = { onAction(CallActionType.ACCEPT) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = GhostColors.Surface,
+                                contentColor = GhostColors.Primary
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Redmi Spkr", style = MaterialTheme.typography.labelSmall)
+                        }
+                    } else {
+                        Button(
+                            onClick = { onAction(CallActionType.ACCEPT) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = GhostColors.Secondary,
+                                contentColor = GhostColors.OnSecondary
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Accept")
+                        }
                     }
                 } else {
                     Button(
@@ -660,7 +784,13 @@ fun ActiveCallOverlay(
                     }
                 }
                 Button(
-                    onClick = { onAction(CallActionType.REJECT_OR_END) },
+                    onClick = {
+                        if (callState.state == CallStatus.RINGING && bridgeModeEnabled) {
+                            onBridgeDecline()
+                        } else {
+                            onAction(CallActionType.REJECT_OR_END)
+                        }
+                    },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = GhostColors.Danger,
                         contentColor = GhostColors.TextPrimary
@@ -668,8 +798,8 @@ fun ActiveCallOverlay(
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Rounded.CallEnd, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (callState.state == CallStatus.RINGING) "Reject" else "End")
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (callState.state == CallStatus.RINGING) "Decline" else "End", style = MaterialTheme.typography.labelSmall)
                 }
             }
         }

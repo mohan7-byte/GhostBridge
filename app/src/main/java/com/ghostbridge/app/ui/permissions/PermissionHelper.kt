@@ -47,6 +47,34 @@ object PermissionHelper {
         Manifest.permission.READ_SMS
     )
 
+    fun requiredBridgePermissions(): Array<String> = arrayOf(
+        Manifest.permission.READ_PHONE_STATE,
+        Manifest.permission.READ_CALL_LOG,
+        Manifest.permission.ANSWER_PHONE_CALLS
+    )
+
+    fun hasBridgePermissions(context: Context): Boolean =
+        requiredBridgePermissions().all { isGranted(context, it) }
+
+    fun isCallScreeningRoleHeld(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val rm = context.getSystemService(Context.ROLE_SERVICE) as? RoleManager ?: return false
+            rm.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) && rm.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)
+        } else {
+            false
+        }
+    }
+
+    fun requestCallScreeningRoleIntent(context: Context): Intent? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val rm = context.getSystemService(Context.ROLE_SERVICE) as? RoleManager ?: return null
+        return if (rm.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING)) {
+            rm.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING)
+        } else {
+            null
+        }
+    }
+
     fun hasBluetoothConnectPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             isGranted(context, Manifest.permission.BLUETOOTH_CONNECT)

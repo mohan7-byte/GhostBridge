@@ -28,5 +28,9 @@ interface IGhostBridgeUserService {
     String captureScreenPeekFast(int fullW, int fullH, int maxWidth, int quality, String format, boolean grayscale, boolean skipUnchanged) = 25;
     void stopPeekDisplay() = 26;
     byte[] capturePeekBinary(int fullW, int fullH, int maxWidth, int quality, String format, boolean grayscale, boolean skipUnchanged, int waitForFrameMs) = 27;
+    boolean setUsbTetheringEnabled(boolean enabled) = 28;
+    boolean wakePhone() = 29;
+    String listRecentApps() = 30;
+    boolean closeApp(String packageName, int taskId) = 31;
     void destroy() = 16777114;
 }

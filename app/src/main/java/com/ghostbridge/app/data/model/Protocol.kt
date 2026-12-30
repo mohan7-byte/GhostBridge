@@ -65,6 +65,12 @@ object MessageType {
     const val MEDIA_ART = "MEDIA_ART"
     const val MEDIA_CONTROL = "MEDIA_CONTROL"
     const val MEDIA_SEEK = "MEDIA_SEEK"
+    const val MEDIA_QUEUE = "MEDIA_QUEUE"
+    const val MEDIA_SKIP_TO_QUEUE = "MEDIA_SKIP_TO_QUEUE"
+    const val MEDIA_SEARCH_PLAY = "MEDIA_SEARCH_PLAY"
+    const val MEDIA_BROWSE_REQUEST = "MEDIA_BROWSE_REQUEST"
+    const val MEDIA_BROWSE_RESULT = "MEDIA_BROWSE_RESULT"
+    const val MEDIA_PLAY_ID = "MEDIA_PLAY_ID"
     const val SET_MEDIA_VOLUME = "SET_MEDIA_VOLUME"
     const val ADJUST_MEDIA_VOLUME = "ADJUST_MEDIA_VOLUME"
     const val LAUNCH_APP = "LAUNCH_APP"
@@ -72,10 +78,16 @@ object MessageType {
     // Quick Controls & Utilities
     const val SET_MOBILE_DATA = "SET_MOBILE_DATA"
     const val SET_HOTSPOT = "SET_HOTSPOT"
+    const val SET_USB_TETHER = "SET_USB_TETHER"
     const val SET_WIFI = "SET_WIFI"
     const val SET_TORCH = "SET_TORCH"
     const val SET_RINGER_MODE = "SET_RINGER_MODE"
     const val LOCK_PHONE = "LOCK_PHONE"
+    const val WAKE_PHONE = "WAKE_PHONE"
+    const val GET_RECENT_APPS = "GET_RECENT_APPS"
+    const val RECENT_APPS_RESULT = "RECENT_APPS_RESULT"
+    const val CLOSE_APP = "CLOSE_APP"
+    const val CLEAR_RECENT_APPS = "CLEAR_RECENT_APPS"
     const val RESTART_SHIZUKU = "RESTART_SHIZUKU"
     const val CLIPBOARD_PUSH = "CLIPBOARD_PUSH"
     const val CLIPBOARD_PULL = "CLIPBOARD_PULL"
@@ -91,6 +103,13 @@ object MessageType {
     const val DIAL_NUMBER = "DIAL_NUMBER"
     const val CALL_ACTION = "CALL_ACTION"
     const val CALL_STATE = "CALL_STATE"
+    // Hybrid Remote Call Audio Bridge
+    const val BRIDGE_OUTGOING_CALL = "BRIDGE_OUTGOING_CALL"
+    const val BRIDGE_INCOMING_ACCEPT = "BRIDGE_INCOMING_ACCEPT"
+    const val BRIDGE_INCOMING_DECLINE = "BRIDGE_INCOMING_DECLINE"
+    const val BRIDGE_HANGUP_ALL = "BRIDGE_HANGUP_ALL"
+    const val BRIDGE_SETUP_FORWARDING = "BRIDGE_SETUP_FORWARDING"
+    const val BRIDGE_STATE_UPDATE = "BRIDGE_STATE_UPDATE"
     const val ALERT_EVENT = "ALERT_EVENT"
     const val GET_SMS_INBOX = "GET_SMS_INBOX"
     const val SMS_INBOX_RESULT = "SMS_INBOX_RESULT"
@@ -142,6 +161,7 @@ data class HostTelemetry(
     val mobileDataEnabled: Boolean = false,
     val wifiEnabled: Boolean = false,
     val hotspotEnabled: Boolean = false,
+    val usbTetherEnabled: Boolean = false,
     val shizukuAvailable: Boolean = false,
     val shizukuAuthorized: Boolean = false,
     val shizukuBound: Boolean = false,
@@ -202,6 +222,79 @@ data class MediaControlPayload(
 @Serializable
 data class MediaSeekPayload(
     val positionMs: Long
+)
+
+@Serializable
+data class MediaQueueItem(
+    val queueId: Long,
+    val title: String,
+    val artist: String = ""
+)
+
+@Serializable
+data class MediaQueuePayload(
+    val packageName: String = "",
+    val activeQueueItemId: Long = -1L,
+    val items: List<MediaQueueItem> = emptyList()
+)
+
+@Serializable
+data class MediaSkipQueuePayload(
+    val queueId: Long
+)
+
+@Serializable
+data class MediaSearchPlayPayload(
+    val query: String,
+    val packageName: String = ""
+)
+
+@Serializable
+data class MediaBrowseRequestPayload(
+    val packageName: String = "",
+    val parentId: String = ""
+)
+
+@Serializable
+data class MediaBrowseItem(
+    val mediaId: String,
+    val title: String,
+    val subtitle: String = "",
+    val browsable: Boolean = false,
+    val playable: Boolean = false
+)
+
+@Serializable
+data class MediaBrowseResultPayload(
+    val packageName: String = "",
+    val parentId: String = "",
+    val available: Boolean = false,
+    val message: String = "",
+    val items: List<MediaBrowseItem> = emptyList()
+)
+
+@Serializable
+data class MediaPlayIdPayload(
+    val packageName: String = "",
+    val mediaId: String
+)
+
+@Serializable
+data class RecentAppEntry(
+    val packageName: String,
+    val label: String,
+    val taskId: Int = -1
+)
+
+@Serializable
+data class RecentAppsResultPayload(
+    val apps: List<RecentAppEntry> = emptyList()
+)
+
+@Serializable
+data class CloseAppPayload(
+    val packageName: String,
+    val taskId: Int = -1
 )
 
 @Serializable
@@ -331,6 +424,47 @@ data class CallStatePayload(
     val isSpeakerOn: Boolean = false,
     val startedAtMs: Long = 0L
 )
+
+// --- Hybrid Remote Call Audio Bridge ---
+
+@Serializable
+enum class BridgeCallState {
+    IDLE,
+    DIALING_CONTROLLER,
+    CONTROLLER_CONNECTED,
+    DIALING_TARGET,
+    MERGING,
+    BRIDGED,
+    FAILED
+}
+
+@Serializable
+data class BridgeOutgoingCallPayload(
+    val targetNumber: String,
+    val controllerNumber: String
+)
+
+@Serializable
+data class BridgeIncomingPayload(
+    val callerNumber: String
+)
+
+@Serializable
+data class BridgeSetupForwardingPayload(
+    val ussdCode: String
+)
+
+@Serializable
+data class BridgeStateUpdatePayload(
+    val state: BridgeCallState = BridgeCallState.IDLE,
+    val message: String = "",
+    val targetNumber: String = ""
+)
+
+fun normalizePhoneLast10(raw: String): String {
+    val digits = raw.filter { it.isDigit() }
+    return if (digits.length > 10) digits.takeLast(10) else digits
+}
 
 // --- Milestone 2: SMS, Notifications & OTP ---
 

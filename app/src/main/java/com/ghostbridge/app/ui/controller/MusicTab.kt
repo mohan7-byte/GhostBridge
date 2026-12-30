@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -85,6 +86,8 @@ import com.ghostbridge.app.data.model.LbPlaylistItem
 import com.ghostbridge.app.data.model.LbSongItem
 import com.ghostbridge.app.data.model.LbStatusPayload
 import com.ghostbridge.app.data.model.MediaAction
+import com.ghostbridge.app.data.model.MediaBrowseResultPayload
+import com.ghostbridge.app.data.model.MediaQueuePayload
 import com.ghostbridge.app.data.model.MediaState
 import com.ghostbridge.app.data.model.QuickAppEntry
 import com.ghostbridge.app.ui.components.GhostSlider
@@ -104,6 +107,8 @@ fun MusicTab(
     mediaState: MediaState,
     mediaArtBitmap: Bitmap?,
     mediaAnchorElapsedMs: Long,
+    mediaQueue: MediaQueuePayload,
+    mediaBrowseResult: MediaBrowseResultPayload?,
     quickApps: List<QuickAppEntry>,
     autoPlayOnLaunch: Boolean,
     lbSongs: List<LbSongItem>,
@@ -114,6 +119,10 @@ fun MusicTab(
     onToggleAutoPlay: (Boolean) -> Unit,
     onMediaAction: (MediaAction) -> Unit,
     onSeek: (Long) -> Unit,
+    onSkipToQueueItem: (Long) -> Unit,
+    onSearchAndPlay: (String, String) -> Unit,
+    onBrowseMedia: (String, String) -> Unit,
+    onPlayMediaId: (String, String) -> Unit,
     onSetVolume: (Int) -> Unit,
     onAdjustVolume: (Int) -> Unit,
     onLaunchApp: (String) -> Unit,
@@ -138,6 +147,9 @@ fun MusicTab(
     var songQuery by remember { mutableStateOf("") }
     var selectedPlaylist by remember { mutableStateOf<LbPlaylistItem?>(null) }
     var libraryExpanded by remember(lbSongsTotal) { mutableStateOf(lbSongsTotal > 0) }
+    var queueExpanded by remember { mutableStateOf(false) }
+    var searchPlayQuery by remember { mutableStateOf("") }
+    var browseStack by remember { mutableStateOf<List<String>>(emptyList()) }
 
     LaunchedEffect(isConnected, libTab) {
         if (!isConnected) return@LaunchedEffect
@@ -456,6 +468,200 @@ fun MusicTab(
                     )
                     IconButton(onClick = { onAdjustVolume(1) }, modifier = Modifier.size(38.dp)) {
                         Icon(Icons.Rounded.VolumeUp, contentDescription = "Volume Up", tint = GhostColors.TextPrimary)
+                    }
+                }
+            }
+        }
+
+        // Universal Up Next Queue + Search & Play + Safe Browse (Metrolist, Spotify, YT Music, VLC!)
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
+            border = BorderStroke(1.dp, GhostColors.Border.copy(alpha = 0.55f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { queueExpanded = !queueExpanded },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = GhostColors.Secondary, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Up Next & Search (${mediaState.appName.ifBlank { "Active Player" }})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = GhostColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (mediaQueue.items.isNotEmpty()) {
+                                "${mediaQueue.items.size} songs in queue • Tap to jump"
+                            } else {
+                                "Search & play or browse Metrolist / player"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GhostColors.TextSecondary
+                        )
+                    }
+                    Icon(
+                        imageVector = if (queueExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = GhostColors.TextSecondary
+                    )
+                }
+
+                AnimatedVisibility(visible = queueExpanded) {
+                    Column(
+                        modifier = Modifier.padding(top = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = searchPlayQuery,
+                                onValueChange = { searchPlayQuery = it },
+                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                placeholder = { Text("Search & play song...") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilledIconButton(
+                                onClick = {
+                                    if (searchPlayQuery.isNotBlank()) {
+                                        onSearchAndPlay(searchPlayQuery.trim(), mediaState.packageName)
+                                    }
+                                },
+                                enabled = isConnected && searchPlayQuery.isNotBlank(),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = GhostColors.Primary,
+                                    contentColor = GhostColors.OnPrimary
+                                )
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Search & Play")
+                            }
+                        }
+
+                        if (mediaQueue.items.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text("Queue (Up Next)", style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
+                                mediaQueue.items.take(30).forEach { qi ->
+                                    val isCurrent = qi.queueId == mediaQueue.activeQueueItemId
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isCurrent) GhostColors.Primary.copy(alpha = 0.16f) else GhostColors.SurfaceVariant,
+                                        border = if (isCurrent) BorderStroke(1.dp, GhostColors.Primary.copy(alpha = 0.5f)) else null,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable(enabled = isConnected) { onSkipToQueueItem(qi.queueId) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isCurrent) Icons.Rounded.MusicNote else Icons.Rounded.PlayArrow,
+                                                contentDescription = null,
+                                                tint = if (isCurrent) GhostColors.Primary else GhostColors.TextSecondary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = qi.title,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (isCurrent) GhostColors.Primary else GhostColors.TextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                if (qi.artist.isNotBlank()) {
+                                                    Text(
+                                                        text = qi.artist,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = GhostColors.TextSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Optional MediaBrowser probe (for Metrolist / Android Auto-compatible players)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    browseStack = emptyList()
+                                    onBrowseMedia(mediaState.packageName, "")
+                                },
+                                label = { Text("Browse ${mediaState.appName.ifBlank { "Metrolist" }}") }
+                            )
+                            if (browseStack.isNotEmpty()) {
+                                TextButton(onClick = {
+                                    val prev = browseStack.dropLast(1)
+                                    browseStack = prev
+                                    onBrowseMedia(mediaState.packageName, prev.lastOrNull().orEmpty())
+                                }) {
+                                    Text("← Back")
+                                }
+                            }
+                        }
+                        mediaBrowseResult?.let { br ->
+                            if (!br.available && br.message.isNotBlank()) {
+                                Text(br.message, style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
+                            } else if (br.items.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    br.items.take(25).forEach { bi ->
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = GhostColors.SurfaceVariant,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable(enabled = isConnected) {
+                                                    if (bi.browsable) {
+                                                        browseStack = browseStack + bi.mediaId
+                                                        onBrowseMedia(br.packageName, bi.mediaId)
+                                                    } else if (bi.playable) {
+                                                        onPlayMediaId(br.packageName, bi.mediaId)
+                                                    }
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (bi.browsable) Icons.Rounded.Folder else Icons.Rounded.PlayArrow,
+                                                    contentDescription = null,
+                                                    tint = if (bi.browsable) GhostColors.Primary else GhostColors.Secondary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(bi.title, style = MaterialTheme.typography.bodySmall, color = GhostColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    if (bi.subtitle.isNotBlank()) {
+                                                        Text(bi.subtitle, style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

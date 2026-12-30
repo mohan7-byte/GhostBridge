@@ -41,6 +41,10 @@ data class UserSettings(
     val peekFormat: String = "WEBP",
     val peekGrayscale: Boolean = false,
     val peekAutoIntervalMs: Long = 1000L,
+    val callBridgeEnabled: Boolean = false,
+    val hostPhoneNumber: String = "",
+    val controllerPhoneNumber: String = "",
+    val bridgeCarrier: String = "JIO", // "JIO" or "GSM" (Airtel/Vi/BSNL)
     val quickApps: List<QuickAppEntry> = defaultQuickApps
 ) {
     companion object {
@@ -78,6 +82,10 @@ class AppPreferences(private val context: Context) {
         val PEEK_FORMAT = stringPreferencesKey("peek_format")
         val PEEK_GRAYSCALE = booleanPreferencesKey("peek_grayscale")
         val PEEK_AUTO_INTERVAL = longPreferencesKey("peek_auto_interval_ms")
+        val CALL_BRIDGE_ENABLED = booleanPreferencesKey("call_bridge_enabled")
+        val HOST_PHONE_NUMBER = stringPreferencesKey("host_phone_number")
+        val CONTROLLER_PHONE_NUMBER = stringPreferencesKey("controller_phone_number")
+        val BRIDGE_CARRIER = stringPreferencesKey("bridge_carrier")
         val QUICK_APPS = stringPreferencesKey("quick_apps_json")
     }
 
@@ -122,6 +130,10 @@ class AppPreferences(private val context: Context) {
             peekFormat = prefs[Keys.PEEK_FORMAT] ?: "WEBP",
             peekGrayscale = prefs[Keys.PEEK_GRAYSCALE] ?: false,
             peekAutoIntervalMs = (prefs[Keys.PEEK_AUTO_INTERVAL] ?: 250L).coerceIn(120L, 5000L),
+            callBridgeEnabled = prefs[Keys.CALL_BRIDGE_ENABLED] ?: false,
+            hostPhoneNumber = prefs[Keys.HOST_PHONE_NUMBER].orEmpty(),
+            controllerPhoneNumber = prefs[Keys.CONTROLLER_PHONE_NUMBER].orEmpty(),
+            bridgeCarrier = prefs[Keys.BRIDGE_CARRIER] ?: "JIO",
             quickApps = quickApps
         )
     }
@@ -199,6 +211,20 @@ class AppPreferences(private val context: Context) {
             it[Keys.PEEK_FORMAT] = format
             it[Keys.PEEK_GRAYSCALE] = grayscale
             it[Keys.PEEK_AUTO_INTERVAL] = autoIntervalMs.coerceIn(120L, 5000L)
+        }
+    }
+
+    suspend fun setCallBridgeSettings(
+        enabled: Boolean,
+        hostNumber: String,
+        controllerNumber: String,
+        carrier: String
+    ) {
+        context.dataStore.edit {
+            it[Keys.CALL_BRIDGE_ENABLED] = enabled
+            it[Keys.HOST_PHONE_NUMBER] = hostNumber.trim()
+            it[Keys.CONTROLLER_PHONE_NUMBER] = controllerNumber.trim()
+            it[Keys.BRIDGE_CARRIER] = if (carrier == "GSM") "GSM" else "JIO"
         }
     }
 

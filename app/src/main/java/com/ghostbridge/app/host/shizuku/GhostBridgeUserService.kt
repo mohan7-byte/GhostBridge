@@ -1107,6 +1107,114 @@ class GhostBridgeUserService : IGhostBridgeUserService.Stub {
         return ok
     }
 
+    override fun wakePhone(): Boolean {
+        // KEYCODE_WAKEUP (224) always wakes the OS without ever putting an awake phone to sleep!
+        val ok = injectKeycode(224)
+        if (ok) lastStatus = "Phone OS woken (KEYCODE_WAKEUP)"
+        return ok
+    }
+
+    override fun setUsbTetheringEnabled(enabled: Boolean): Boolean {
+        // Primary: IConnectivityManager.setUsbTethering(boolean) / (boolean, String)
+        val binderOk = try {
+            val smClass = Class.forName("android.os.ServiceManager")
+            val getService = smClass.getMethod("getService", String::class.java)
+            val connBinder = getService.invoke(null, "connectivity") as? IBinder
+                ?: throw IllegalStateException("connectivity binder unavailable")
+            val stubClass = Class.forName("android.net.IConnectivityManager\$Stub")
+            val iConn = stubClass.getMethod("asInterface", IBinder::class.java).invoke(null, connBinder)
+                ?: throw IllegalStateException("IConnectivityManager null")
+
+            val m2 = findMethod(iConn.javaClass, "setUsbTethering", Boolean::class.javaPrimitiveType!!, String::class.java)
+            val res = if (m2 != null) {
+                m2.invoke(iConn, enabled, "com.android.shell")
+            } else {
+                val m1 = findMethod(iConn.javaClass, "setUsbTethering", Boolean::class.javaPrimitiveType!!)
+                    ?: throw NoSuchMethodException("setUsbTethering not found")
+                m1.invoke(iConn, enabled)
+            }
+            val code = (res as? Int) ?: 0
+            if (code == 0) {
+                lastStatus = "USB Tethering ${if (enabled) "enabled" else "disabled"}"
+                lastError = ""
+                true
+            } else {
+                lastError = "USB tether returned code $code (is USB cable plugged in?)"
+                false
+            }
+        } catch (e: Throwable) {
+            val cause = e.cause ?: e
+            lastError = "${cause.javaClass.simpleName}: ${cause.message}"
+            false
+        }
+        if (binderOk) return true
+
+        // Fallback: svc usb setFunctions
+        val cmd = if (enabled) "svc usb setFunctions rndis" else "svc usb setFunctions"
+        val out = execShell(cmd)
+        val ok = !out.startsWith("ERROR:") && out != "TIMEOUT" && !out.contains("Exception", ignoreCase = true)
+        if (ok) {
+            lastStatus = "USB Tethering ${if (enabled) "ON" else "OFF"} (svc usb)"
+            lastError = ""
+        }
+        return ok
+    }
+
+    override fun listRecentApps(): String {
+        return try {
+            val out = execShell("dumpsys activity recents")
+            val arr = JSONArray()
+            val seen = HashSet<String>()
+            // Match lines like: "  * Recent #0: TaskRecord{... #123 A=com.foo.bar ...}" or "realActivity=com.foo.bar/.Main"
+            val taskRegex = Regex("#(\\d+)\\s+(?:A|I)=([A-Za-z0-9._]+)")
+            val taskIdRegex = Regex("\\btaskId=(\\d+)")
+            val realActRegex = Regex("realActivity=([A-Za-z0-9._]+)/")
+            val lines = out.lines()
+            var pendingTaskId = -1
+            for (line in lines) {
+                val tm = taskIdRegex.find(line)
+                if (tm != null) {
+                    pendingTaskId = tm.groupValues[1].toIntOrNull() ?: -1
+                }
+                val m = taskRegex.find(line)
+                if (m != null) {
+                    val tid = m.groupValues[1].toIntOrNull() ?: -1
+                    val pkg = m.groupValues[2]
+                    if (packageRegex.matches(pkg) && seen.add(pkg)) {
+                        arr.put(JSONObject().put("pkg", pkg).put("taskId", tid))
+                    }
+                    continue
+                }
+                val rm = realActRegex.find(line)
+                if (rm != null) {
+                    val pkg = rm.groupValues[1]
+                    if (packageRegex.matches(pkg) && seen.add(pkg)) {
+                        arr.put(JSONObject().put("pkg", pkg).put("taskId", pendingTaskId))
+                    }
+                }
+                if (arr.length() >= 40) break
+            }
+            lastError = ""
+            arr.toString()
+        } catch (e: Throwable) {
+            lastError = "${e.javaClass.simpleName}: ${e.message}"
+            "[]"
+        }
+    }
+
+    override fun closeApp(packageName: String, taskId: Int): Boolean {
+        if (!packageRegex.matches(packageName)) {
+            lastError = "Invalid package: $packageName"
+            return false
+        }
+        val out = execShell("am force-stop '$packageName'")
+        if (taskId > 0) {
+            runCatching { execShell("am task remove $taskId") }
+            runCatching { execShell("am stack remove $taskId") }
+        }
+        return !out.startsWith("ERROR:") && out != "TIMEOUT"
+    }
+
     override fun destroy() {
         stopPeekDisplay()
         stopTcpBridge()

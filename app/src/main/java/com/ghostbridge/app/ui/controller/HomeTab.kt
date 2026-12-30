@@ -20,15 +20,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryFull
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DataUsage
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Lock
@@ -43,12 +46,14 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SignalCellular4Bar
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material.icons.rounded.WifiTethering
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -62,7 +67,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,6 +88,7 @@ import com.ghostbridge.app.data.model.ConnectionStatus
 import com.ghostbridge.app.data.model.HostTelemetry
 import com.ghostbridge.app.data.model.MirrorPhase
 import com.ghostbridge.app.data.model.MirrorStatusPayload
+import com.ghostbridge.app.data.model.RecentAppEntry
 import com.ghostbridge.app.data.model.RingerMode
 import com.ghostbridge.app.ui.theme.GhostColors
 
@@ -86,6 +100,7 @@ fun HomeTab(
     mirrorStatus: MirrorStatusPayload,
     mirrorQualityLabel: String,
     savedHostName: String?,
+    recentApps: List<RecentAppEntry>,
     onConnectClick: () -> Unit,
     onReconnectClick: () -> Unit,
     onDisconnectClick: () -> Unit,
@@ -95,12 +110,17 @@ fun HomeTab(
     onForceScreenOff: () -> Unit,
     onWakeDisplay: () -> Unit,
     onLockPhone: () -> Unit,
+    onWakeOs: () -> Unit,
     onTestScreenOff3s: () -> Unit,
     onToggleGhostGuard: (Boolean) -> Unit,
     onToggleMobileData: (Boolean) -> Unit,
     onToggleWifi: (Boolean) -> Unit,
     onToggleHotspot: (Boolean) -> Unit,
+    onToggleUsbTether: (Boolean) -> Unit,
     onToggleTorch: (Boolean) -> Unit,
+    onLoadRecentApps: () -> Unit,
+    onCloseRecentApp: (RecentAppEntry) -> Unit,
+    onClearRecentApps: () -> Unit,
     onRestartShizuku: () -> Unit,
     onSetRingerMode: (RingerMode) -> Unit,
     onPushClipboard: () -> Unit,
@@ -109,6 +129,7 @@ fun HomeTab(
     onStopFindRedmi: () -> Unit
 ) {
     val isConnected = connState.status == ConnectionStatus.CONNECTED
+    var showRecentsDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -466,31 +487,71 @@ fun HomeTab(
                     )
                 }
 
-                // Lock Phone button (KEYCODE_SLEEP = 223, reflects live Keyguard lock state!)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QuickToggleTile(
+                        title = "USB Tether",
+                        value = if (telemetry.usbTetherEnabled) "ON" else "OFF",
+                        active = telemetry.usbTetherEnabled,
+                        icon = Icons.Rounded.Usb,
+                        enabled = isConnected,
+                        onClick = { onToggleUsbTether(!telemetry.usbTetherEnabled) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    QuickToggleTile(
+                        title = "Recent Apps",
+                        value = if (recentApps.isNotEmpty()) "${recentApps.size} open" else "Manage",
+                        active = false,
+                        icon = Icons.Rounded.Apps,
+                        enabled = isConnected,
+                        onClick = {
+                            onLoadRecentApps()
+                            showRecentsDialog = true
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Lock + Wake OS split row (KEYCODE_SLEEP / KEYCODE_WAKEUP — Ghost-Touch Guard keeps broken panel blank!)
                 val isFullyLocked = telemetry.keyguardLocked && !telemetry.screenInteractive
-                Button(
-                    onClick = onLockPhone,
-                    enabled = isConnected,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isFullyLocked) GhostColors.Secondary.copy(alpha = 0.22f) else GhostColors.SurfaceElevated,
-                        contentColor = if (isFullyLocked) GhostColors.Secondary else GhostColors.Warning
-                    )
-                ) {
-                    Icon(
-                        imageVector = if (isFullyLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = when {
-                            isFullyLocked -> "Redmi Asleep & Locked ✓"
-                            telemetry.keyguardLocked -> "Locked (Awake) • Tap to Sleep"
-                            else -> "Lock Redmi (Unlocked)"
-                        }
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onLockPhone,
+                        enabled = isConnected,
+                        modifier = Modifier.weight(1.2f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isFullyLocked) GhostColors.Secondary.copy(alpha = 0.22f) else GhostColors.SurfaceElevated,
+                            contentColor = if (isFullyLocked) GhostColors.Secondary else GhostColors.Warning
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (isFullyLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = when {
+                                isFullyLocked -> "Locked ✓"
+                                telemetry.keyguardLocked -> "Sleep"
+                                else -> "Lock Redmi"
+                            }
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onWakeOs,
+                        enabled = isConnected,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WbSunny,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Wake OS")
+                    }
                 }
 
                 // Ringer Mode Segmented Chips
@@ -614,6 +675,92 @@ fun HomeTab(
 
         Spacer(Modifier.height(12.dp))
     }
+
+    if (showRecentsDialog) {
+        RecentAppsDialog(
+            apps = recentApps,
+            onRefresh = onLoadRecentApps,
+            onCloseApp = onCloseRecentApp,
+            onClearAll = onClearRecentApps,
+            onDismiss = { showRecentsDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun RecentAppsDialog(
+    apps: List<RecentAppEntry>,
+    onRefresh: () -> Unit,
+    onCloseApp: (RecentAppEntry) -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = GhostColors.Surface,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Recent Apps on Redmi", modifier = Modifier.weight(1f))
+                IconButton(onClick = onRefresh, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = GhostColors.Primary, modifier = Modifier.size(18.dp))
+                }
+            }
+        },
+        text = {
+            if (apps.isEmpty()) {
+                Text(
+                    "No background user apps found (GhostBridge, Shizuku, Launcher & Keyboard are always kept safe).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GhostColors.TextSecondary
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(apps, key = { it.packageName }) { app ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = GhostColors.SurfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(app.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = GhostColors.TextPrimary)
+                                    Text(app.packageName, style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
+                                }
+                                IconButton(onClick = { onCloseApp(app) }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Force stop", tint = GhostColors.Danger, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            if (apps.isNotEmpty()) {
+                Button(
+                    onClick = onClearAll,
+                    colors = ButtonDefaults.buttonColors(containerColor = GhostColors.Danger, contentColor = GhostColors.TextPrimary)
+                ) {
+                    Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Clear All")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }
 
 @Composable

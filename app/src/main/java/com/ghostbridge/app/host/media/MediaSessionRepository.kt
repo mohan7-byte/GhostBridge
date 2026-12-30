@@ -2,21 +2,27 @@ package com.ghostbridge.app.host.media
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Base64
 import android.view.KeyEvent
 import com.ghostbridge.app.data.log.DiagnosticLog
 import com.ghostbridge.app.data.model.MediaAction
 import com.ghostbridge.app.data.model.MediaArtPayload
+import com.ghostbridge.app.data.model.MediaQueueItem
+import com.ghostbridge.app.data.model.MediaQueuePayload
 import com.ghostbridge.app.data.model.MediaState
 import com.ghostbridge.app.ui.permissions.PermissionHelper
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +39,9 @@ object MediaSessionRepository {
 
     private val _albumArt = MutableStateFlow<MediaArtPayload?>(null)
     val albumArt: StateFlow<MediaArtPayload?> = _albumArt.asStateFlow()
+
+    private val _queue = MutableStateFlow(MediaQueuePayload())
+    val queue: StateFlow<MediaQueuePayload> = _queue.asStateFlow()
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val notifIconByPkg = ConcurrentHashMap<String, Bitmap>()
@@ -55,10 +64,15 @@ object MediaSessionRepository {
     private val controllerCallback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) {
             pushCurrentState()
+            pushQueueState()
         }
 
         override fun onMetadataChanged(metadata: MediaMetadata?) {
             pushCurrentState()
+        }
+
+        override fun onQueueChanged(queue: MutableList<MediaSession.QueueItem>?) {
+            pushQueueState(queue)
         }
 
         override fun onSessionDestroyed() {
@@ -152,6 +166,79 @@ object MediaSessionRepository {
             runCatching { chosen?.registerCallback(controllerCallback, mainHandler) }
         }
         pushCurrentState()
+        pushQueueState()
+    }
+
+    fun getActivePackageName(): String = activeController?.packageName.orEmpty()
+
+    fun refreshQueue() {
+        pushQueueState()
+    }
+
+    private fun pushQueueState(overrideQueue: List<MediaSession.QueueItem>? = null) {
+        val ctrl = activeController
+        if (ctrl == null) {
+            _queue.value = MediaQueuePayload()
+            return
+        }
+        val rawQueue = overrideQueue ?: runCatching { ctrl.queue }.getOrNull().orEmpty()
+        val activeId = runCatching { ctrl.playbackState?.activeQueueItemId ?: -1L }.getOrDefault(-1L)
+        val items = rawQueue.take(50).mapNotNull { qi ->
+            val desc = qi.description ?: return@mapNotNull null
+            val title = desc.title?.toString()?.trim().orEmpty()
+            if (title.isEmpty()) return@mapNotNull null
+            MediaQueueItem(
+                queueId = qi.queueId,
+                title = title,
+                artist = desc.subtitle?.toString()?.trim().orEmpty()
+            )
+        }
+        _queue.value = MediaQueuePayload(
+            packageName = ctrl.packageName.orEmpty(),
+            activeQueueItemId = activeId,
+            items = items
+        )
+    }
+
+    fun skipToQueueItem(queueId: Long): Pair<Boolean, String> {
+        val ctrl = activeController ?: return false to "No active media player"
+        return runCatching {
+            ctrl.transportControls.skipToQueueItem(queueId)
+            true to "Skipped to song"
+        }.getOrElse {
+            false to (it.message ?: "Skip to queue item failed")
+        }
+    }
+
+    fun searchAndPlay(query: String, targetPackage: String = ""): Pair<Boolean, String> {
+        val q = query.trim()
+        if (q.isEmpty()) return false to "Empty search query"
+        refreshSessions()
+        val ctrl = activeController
+        if (ctrl != null && (targetPackage.isBlank() || ctrl.packageName == targetPackage)) {
+            val ok = runCatching {
+                ctrl.transportControls.playFromSearch(q, Bundle())
+                true
+            }.getOrDefault(false)
+            if (ok) {
+                DiagnosticLog.info(TAG, "Sent playFromSearch('$q') to ${ctrl.packageName}")
+                return true to "Searching '$q'..."
+            }
+        }
+        val ctx = appContext ?: return false to "Context unavailable"
+        val pkg = targetPackage.ifBlank { ctrl?.packageName.orEmpty() }
+        return runCatching {
+            val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                putExtra(android.app.SearchManager.QUERY, q)
+                if (pkg.isNotBlank()) setPackage(pkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+            true to "Sent search intent '$q'"
+        }.getOrElse {
+            false to "Player didn't accept remote search"
+        }
     }
 
     fun onVolumeChanged() {

@@ -10,15 +10,15 @@ import android.os.Looper
 import androidx.core.app.NotificationCompat
 import com.ghostbridge.app.MainActivity
 import com.ghostbridge.app.data.log.DiagnosticLog
-import com.ghostbridge.app.data.model.CallActionType
 import com.ghostbridge.app.data.model.CallStatePayload
 import com.ghostbridge.app.data.model.CallStatus
 import com.ghostbridge.app.ui.permissions.PermissionHelper
 
 /**
- * Shows a high-priority heads-up popup notification on Samsung for incoming Redmi calls
- * (Accept / Reject without opening the app!), and a silent ongoing chronometer notification
- * while dialing/active (Mute / Speaker / End right from the notification shade).
+ * Shows a high-priority heads-up popup notification on Samsung for incoming Redmi calls:
+ * - Bridge Mode ON:  [Answer Here] | [Redmi Spkr] | [Decline]
+ * - Bridge Mode OFF: [Accept] | [Decline]
+ * Switches to a silent ongoing chronometer notification while dialing/active.
  */
 class CallNotifier(private val context: Context) {
 
@@ -30,7 +30,7 @@ class CallNotifier(private val context: Context) {
         runCatching { createChannels() }
     }
 
-    fun update(state: CallStatePayload) {
+    fun update(state: CallStatePayload, bridgeModeEnabled: Boolean = false) {
         mainHandler.post {
             runCatching {
                 if (!PermissionHelper.hasPostNotificationsPermission(context)) return@runCatching
@@ -58,7 +58,7 @@ class CallNotifier(private val context: Context) {
 
                 if (state.state == CallStatus.RINGING) {
                     manager.cancel(ACTIVE_NOTIF_ID)
-                    val notif = NotificationCompat.Builder(context, INCOMING_CHANNEL_ID)
+                    val builder = NotificationCompat.Builder(context, INCOMING_CHANNEL_ID)
                         .setSmallIcon(android.R.drawable.sym_call_incoming)
                         .setColor(0xFF34D399.toInt())
                         .setContentTitle("Incoming call on Redmi")
@@ -76,18 +76,38 @@ class CallNotifier(private val context: Context) {
                         .setOnlyAlertOnce(true)
                         .setContentIntent(openPi)
                         .setFullScreenIntent(openPi, true)
-                        .addAction(
-                            android.R.drawable.sym_call_incoming,
-                            "Accept",
-                            actionPendingIntent(1, CallActionType.ACCEPT)
-                        )
-                        .addAction(
-                            android.R.drawable.ic_menu_close_clear_cancel,
-                            "Decline",
-                            actionPendingIntent(2, CallActionType.REJECT_OR_END)
-                        )
-                        .build()
-                    manager.notify(INCOMING_NOTIF_ID, notif)
+
+                    if (bridgeModeEnabled) {
+                        builder
+                            .addAction(
+                                android.R.drawable.sym_call_incoming,
+                                "Answer Here",
+                                actionPendingIntent(10, CallNotifActionReceiver.ACT_BRIDGE_ACCEPT, state.number)
+                            )
+                            .addAction(
+                                android.R.drawable.ic_lock_silent_mode_off,
+                                "Redmi Spkr",
+                                actionPendingIntent(11, CallNotifActionReceiver.ACT_ACCEPT, state.number)
+                            )
+                            .addAction(
+                                android.R.drawable.ic_menu_close_clear_cancel,
+                                "Decline",
+                                actionPendingIntent(12, CallNotifActionReceiver.ACT_BRIDGE_DECLINE, state.number)
+                            )
+                    } else {
+                        builder
+                            .addAction(
+                                android.R.drawable.sym_call_incoming,
+                                "Accept",
+                                actionPendingIntent(1, CallNotifActionReceiver.ACT_ACCEPT, state.number)
+                            )
+                            .addAction(
+                                android.R.drawable.ic_menu_close_clear_cancel,
+                                "Decline",
+                                actionPendingIntent(2, CallNotifActionReceiver.ACT_REJECT_OR_END, state.number)
+                            )
+                    }
+                    manager.notify(INCOMING_NOTIF_ID, builder.build())
                 } else {
                     manager.cancel(INCOMING_NOTIF_ID)
                     val label = when (state.state) {
@@ -113,17 +133,17 @@ class CallNotifier(private val context: Context) {
                         .addAction(
                             android.R.drawable.ic_btn_speak_now,
                             if (state.isMuted) "Unmute" else "Mute",
-                            actionPendingIntent(3, CallActionType.TOGGLE_MUTE)
+                            actionPendingIntent(3, CallNotifActionReceiver.ACT_TOGGLE_MUTE, "")
                         )
                         .addAction(
                             android.R.drawable.ic_lock_silent_mode_off,
                             if (state.isSpeakerOn) "Spkr ON" else "Speaker",
-                            actionPendingIntent(4, CallActionType.TOGGLE_SPEAKER)
+                            actionPendingIntent(4, CallNotifActionReceiver.ACT_TOGGLE_SPEAKER, "")
                         )
                         .addAction(
                             android.R.drawable.ic_menu_close_clear_cancel,
                             "End",
-                            actionPendingIntent(5, CallActionType.REJECT_OR_END)
+                            actionPendingIntent(5, CallNotifActionReceiver.ACT_REJECT_OR_END, "")
                         )
 
                     if (state.state == CallStatus.ACTIVE && state.startedAtMs > 0L) {
@@ -146,9 +166,10 @@ class CallNotifier(private val context: Context) {
         }
     }
 
-    private fun actionPendingIntent(reqCode: Int, action: CallActionType): PendingIntent {
+    private fun actionPendingIntent(reqCode: Int, action: String, callerNumber: String): PendingIntent {
         val intent = Intent(context, CallNotifActionReceiver::class.java).apply {
-            putExtra(CallNotifActionReceiver.EXTRA_CALL_ACTION, action.name)
+            putExtra(CallNotifActionReceiver.EXTRA_CALL_ACTION, action)
+            putExtra(CallNotifActionReceiver.EXTRA_CALLER_NUMBER, callerNumber)
         }
         return PendingIntent.getBroadcast(
             context,

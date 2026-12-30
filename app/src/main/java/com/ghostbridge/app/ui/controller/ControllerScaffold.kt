@@ -96,6 +96,10 @@ fun ControllerScaffold(
     val mediaState by controller.mediaState.collectAsState()
     val mediaArtBitmap by controller.mediaArtBitmap.collectAsState()
     val mediaAnchorElapsedMs by controller.mediaAnchorElapsedMs.collectAsState()
+    val mediaQueue by controller.mediaQueue.collectAsState()
+    val mediaBrowseResult by controller.mediaBrowseResult.collectAsState()
+    val recentApps by controller.recentApps.collectAsState()
+    val bridgeState by controller.bridgeState.collectAsState()
     val callState by controller.callState.collectAsState()
     val contacts by controller.contacts.collectAsState()
     val callLog by controller.callLog.collectAsState()
@@ -116,6 +120,8 @@ fun ControllerScaffold(
     var showPeekOverlay by remember { mutableStateOf(false) }
     var showDevicePicker by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showBridgeSettings by remember { mutableStateOf(false) }
+    var roleRefreshTick by remember { mutableIntStateOf(0) }
     var pairedDevices by remember { mutableStateOf<List<BluetoothDeviceInfo>>(emptyList()) }
     var autoConnectTriggered by remember { mutableStateOf(false) }
 
@@ -124,6 +130,13 @@ fun ControllerScaffold(
     ) {
         pairedDevices = controller.getPairedDevices()
         controller.autoConnectIfConfigured(settings)
+        roleRefreshTick++
+    }
+
+    val roleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        roleRefreshTick++
     }
 
     LaunchedEffect(Unit) {
@@ -305,7 +318,10 @@ fun ControllerScaffold(
         ) {
             ActiveCallOverlay(
                 callState = callState,
+                bridgeModeEnabled = settings.callBridgeEnabled,
                 onAction = { controller.sendCallAction(it) },
+                onBridgeAccept = { controller.acceptBridgedIncoming(callState.number) },
+                onBridgeDecline = { controller.declineBridgedIncoming(callState.number) },
                 onDismiss = { controller.dismissCallOverlay() }
             )
 
@@ -322,6 +338,7 @@ fun ControllerScaffold(
                     mirrorStatus = mirrorStatus,
                     mirrorQualityLabel = qualityLabel,
                     savedHostName = settings.hostDeviceName,
+                    recentApps = recentApps,
                     onConnectClick = { openDevicePicker() },
                     onReconnectClick = { controller.reconnectSavedHost() },
                     onDisconnectClick = { controller.disconnect() },
@@ -349,12 +366,17 @@ fun ControllerScaffold(
                     onForceScreenOff = { controller.forceScreenOff() },
                     onWakeDisplay = { controller.wakeDisplay() },
                     onLockPhone = { controller.lockPhone() },
+                    onWakeOs = { controller.wakePhone() },
                     onTestScreenOff3s = { controller.testScreenOff3s() },
                     onToggleGhostGuard = { controller.setGhostGuard(it) },
                     onToggleMobileData = { controller.setMobileData(it) },
                     onToggleWifi = { controller.setWifi(it) },
                     onToggleHotspot = { controller.setHotspot(it) },
+                    onToggleUsbTether = { controller.setUsbTether(it) },
                     onToggleTorch = { controller.setTorch(it) },
+                    onLoadRecentApps = { controller.loadRecentApps() },
+                    onCloseRecentApp = { controller.closeRecentApp(it) },
+                    onClearRecentApps = { controller.clearRecentApps() },
                     onRestartShizuku = { controller.restartShizuku(settings.localAdbPort) },
                     onSetRingerMode = { controller.setRingerMode(it) },
                     onPushClipboard = { controller.pushClipboardFromDevice() },
@@ -368,6 +390,8 @@ fun ControllerScaffold(
                     mediaState = mediaState,
                     mediaArtBitmap = mediaArtBitmap,
                     mediaAnchorElapsedMs = mediaAnchorElapsedMs,
+                    mediaQueue = mediaQueue,
+                    mediaBrowseResult = mediaBrowseResult,
                     quickApps = settings.quickApps,
                     autoPlayOnLaunch = settings.autoPlayOnLaunch,
                     lbSongs = lbSongs,
@@ -380,6 +404,10 @@ fun ControllerScaffold(
                     },
                     onMediaAction = { controller.sendMediaControl(it) },
                     onSeek = { controller.seekMedia(it) },
+                    onSkipToQueueItem = { controller.skipToQueueItem(it) },
+                    onSearchAndPlay = { q, pkg -> controller.searchAndPlayMedia(q, pkg) },
+                    onBrowseMedia = { pkg, pid -> controller.browseMedia(pkg, pid) },
+                    onPlayMediaId = { pkg, id -> controller.playMediaId(pkg, id) },
                     onSetVolume = { controller.setMediaVolume(it) },
                     onAdjustVolume = { controller.adjustMediaVolume(it) },
                     onLaunchApp = { controller.launchApp(it, settings.autoPlayOnLaunch) },
@@ -399,11 +427,21 @@ fun ControllerScaffold(
 
                 ControllerTab.CALLS -> CallsTab(
                     isConnected = connState.status == ConnectionStatus.CONNECTED,
+                    bridgeEnabled = settings.callBridgeEnabled,
+                    bridgeState = bridgeState,
                     contacts = contacts,
                     callLog = callLog,
+                    onOpenBridgeSettings = { showBridgeSettings = true },
+                    onHangupBridge = { controller.hangupBridgeAll() },
                     onSearchContacts = { controller.searchContacts(it) },
                     onLoadCallLog = { controller.loadCallLog() },
-                    onDial = { controller.dialNumber(it) }
+                    onDial = { num ->
+                        if (settings.callBridgeEnabled) {
+                            controller.startBridgedOutgoingCall(num)
+                        } else {
+                            controller.dialNumber(num)
+                        }
+                    }
                 )
 
                 ControllerTab.ALERTS -> AlertsTab(
@@ -462,6 +500,10 @@ fun ControllerScaffold(
             onToggleAutoStopHotspot = { enabled ->
                 scope.launch { app.preferences.setAutoStopHotspotOnMirrorExit(enabled) }
             },
+            onOpenCallBridgeSettings = {
+                showSettingsDialog = false
+                showBridgeSettings = true
+            },
             onRequestPermissions = {
                 permLauncher.launch(PermissionHelper.requiredRuntimePermissions())
             },
@@ -470,6 +512,37 @@ fun ControllerScaffold(
                 controller.disconnect()
                 onSwitchRole()
             }
+        )
+    }
+
+    if (showBridgeSettings) {
+        val hasAns = remember(roleRefreshTick) { PermissionHelper.hasAnswerCallsPermission(context) }
+        val hasLog = remember(roleRefreshTick) { PermissionHelper.hasCallLogPermission(context) }
+        val hasPhone = remember(roleRefreshTick) { PermissionHelper.hasPhoneStatePermission(context) }
+        val hasRole = remember(roleRefreshTick) { PermissionHelper.isCallScreeningRoleHeld(context) }
+        CallBridgeSettingsDialog(
+            initialEnabled = settings.callBridgeEnabled,
+            initialHostNumber = settings.hostPhoneNumber,
+            initialControllerNumber = settings.controllerPhoneNumber,
+            initialCarrier = settings.bridgeCarrier,
+            isConnected = connState.status == ConnectionStatus.CONNECTED,
+            hasAnswerCalls = hasAns,
+            hasCallLog = hasLog,
+            hasPhoneState = hasPhone,
+            hasCallScreeningRole = hasRole,
+            onRequestPermissions = {
+                permLauncher.launch(PermissionHelper.requiredBridgePermissions())
+            },
+            onRequestCallScreeningRole = {
+                PermissionHelper.requestCallScreeningRoleIntent(context)?.let { intent ->
+                    runCatching { roleLauncher.launch(intent) }
+                }
+            },
+            onSave = { en, hostN, ctrlN, carr ->
+                scope.launch { app.preferences.setCallBridgeSettings(en, hostN, ctrlN, carr) }
+            },
+            onSetupForwarding = { ussd -> controller.setupHostForwarding(ussd) },
+            onDismiss = { showBridgeSettings = false }
         )
     }
 }
@@ -588,6 +661,7 @@ private fun ControllerSettingsDialog(
     onToggleAutoConnect: (Boolean) -> Unit,
     onToggleExternalScrcpy: (Boolean) -> Unit,
     onToggleAutoStopHotspot: (Boolean) -> Unit,
+    onOpenCallBridgeSettings: () -> Unit,
     onRequestPermissions: () -> Unit,
     onSwitchRole: () -> Unit
 ) {
@@ -692,6 +766,15 @@ private fun ControllerSettingsDialog(
                     val res = if (settings.mirrorMaxSize <= 0) "Native" else "${settings.mirrorMaxSize}p"
                     val mb = settings.mirrorBitRate / 1_000_000
                     Text("Mirror Quality ($res • ${settings.mirrorMaxFps}fps • ${mb}M)")
+                }
+
+                OutlinedButton(
+                    onClick = onOpenCallBridgeSettings,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (settings.callBridgeEnabled) "Call Audio Bridge (ON)" else "Call Audio Bridge Setup"
+                    )
                 }
 
                 OutlinedButton(

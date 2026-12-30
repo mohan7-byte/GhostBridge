@@ -182,6 +182,16 @@
             </intent-filter>
         </service>
 
+        <!-- Remote Call Audio Bridge Screening Service (Samsung Controller ONLY; keeps native dialer!) -->
+        <service
+            android:name=".controller.BridgeCallScreeningService"
+            android:exported="true"
+            android:permission="android.permission.BIND_SCREENING_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.CallScreeningService" />
+            </intent-filter>
+        </service>
+
     </application>
 
 </manifest>

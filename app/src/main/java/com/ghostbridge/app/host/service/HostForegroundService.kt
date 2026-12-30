@@ -22,12 +22,16 @@ import com.ghostbridge.app.data.bluetooth.HostBluetoothServer
 import com.ghostbridge.app.data.log.DiagnosticLog
 import com.ghostbridge.app.data.model.BoolTogglePayload
 import com.ghostbridge.app.data.model.BridgeEnvelope
+import com.ghostbridge.app.data.model.BridgeIncomingPayload
 import com.ghostbridge.app.data.model.BridgeJson
+import com.ghostbridge.app.data.model.BridgeOutgoingCallPayload
+import com.ghostbridge.app.data.model.BridgeSetupForwardingPayload
 import com.ghostbridge.app.data.model.CallActionPayload
 import com.ghostbridge.app.data.model.CallLogQueryPayload
 import com.ghostbridge.app.data.model.CallLogResultPayload
 import com.ghostbridge.app.data.model.CallStatus
 import com.ghostbridge.app.data.model.ClipboardPayload
+import com.ghostbridge.app.data.model.CloseAppPayload
 import com.ghostbridge.app.data.model.CommandResultPayload
 import com.ghostbridge.app.data.model.ConnectionState
 import com.ghostbridge.app.data.model.ConnectionStatus
@@ -42,9 +46,15 @@ import com.ghostbridge.app.data.model.LbPlaySongPayload
 import com.ghostbridge.app.data.model.LbPlaylistSongsQueryPayload
 import com.ghostbridge.app.data.model.LbSongsQueryPayload
 import com.ghostbridge.app.data.model.MediaAction
+import com.ghostbridge.app.data.model.MediaBrowseRequestPayload
 import com.ghostbridge.app.data.model.MediaControlPayload
+import com.ghostbridge.app.data.model.MediaPlayIdPayload
+import com.ghostbridge.app.data.model.MediaSearchPlayPayload
 import com.ghostbridge.app.data.model.MediaSeekPayload
+import com.ghostbridge.app.data.model.MediaSkipQueuePayload
 import com.ghostbridge.app.data.model.MessageType
+import com.ghostbridge.app.data.model.RecentAppEntry
+import com.ghostbridge.app.data.model.RecentAppsResultPayload
 import com.ghostbridge.app.data.model.NotificationActionPayload
 import com.ghostbridge.app.data.model.NotificationDismissPayload
 import com.ghostbridge.app.data.model.PeekBinaryFrame
@@ -69,6 +79,7 @@ import com.ghostbridge.app.host.alerts.HostAlertBus
 import com.ghostbridge.app.host.alerts.SmsInboxReader
 import com.ghostbridge.app.host.controls.HostDeviceControls
 import com.ghostbridge.app.host.media.GhostBridgeNotificationListener
+import com.ghostbridge.app.host.media.HostMediaBrowserClient
 import com.ghostbridge.app.host.media.LiteBeatBridge
 import com.ghostbridge.app.host.media.LiteBeatEvent
 import com.ghostbridge.app.host.media.MediaSessionRepository
@@ -76,6 +87,7 @@ import org.json.JSONArray
 import com.ghostbridge.app.host.mirror.HostMirrorManager
 import com.ghostbridge.app.host.shizuku.LocalAdbShizukuStarter
 import com.ghostbridge.app.host.telecom.GhostBridgeInCallService
+import com.ghostbridge.app.host.telecom.HostCallBridgeManager
 import com.ghostbridge.app.host.telecom.HostTelecomController
 import com.ghostbridge.app.ui.permissions.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
@@ -100,6 +112,8 @@ class HostForegroundService : Service() {
     private lateinit var btServer: HostBluetoothServer
     private lateinit var controls: HostDeviceControls
     private lateinit var telecom: HostTelecomController
+    private lateinit var callBridge: HostCallBridgeManager
+    private lateinit var mediaBrowser: HostMediaBrowserClient
     private lateinit var mirrorManager: HostMirrorManager
     private lateinit var smsInbox: SmsInboxReader
     private lateinit var localAdbStarter: LocalAdbShizukuStarter
@@ -161,6 +175,9 @@ class HostForegroundService : Service() {
         btServer = HostBluetoothServer(applicationContext, scope)
         controls = HostDeviceControls(applicationContext)
         telecom = HostTelecomController(applicationContext, app.shizukuManager)
+        callBridge = HostCallBridgeManager(scope, telecom)
+        callBridge.attach()
+        mediaBrowser = HostMediaBrowserClient(applicationContext)
         mirrorManager = HostMirrorManager(applicationContext, scope, app.shizukuManager)
         smsInbox = SmsInboxReader(applicationContext)
         localAdbStarter = LocalAdbShizukuStarter(applicationContext)
@@ -208,8 +225,10 @@ class HostForegroundService : Service() {
                     MediaSessionRepository.albumArt.value?.let { art ->
                         btServer.send(BridgeJson.envelope(MessageType.MEDIA_ART, art))
                     }
+                    btServer.send(BridgeJson.envelope(MessageType.MEDIA_QUEUE, MediaSessionRepository.queue.value))
                     telecom.syncCallState()
                     btServer.send(BridgeJson.envelope(MessageType.CALL_STATE, telecom.callState.value))
+                    btServer.send(BridgeJson.envelope(MessageType.BRIDGE_STATE_UPDATE, callBridge.bridgeState.value))
                     btServer.send(BridgeJson.envelope(MessageType.MIRROR_STATUS, mirrorManager.status.value))
                 } else {
                     stopPeekStream()
@@ -235,6 +254,22 @@ class HostForegroundService : Service() {
             MediaSessionRepository.albumArt.collect { art ->
                 if (art != null && btServer.isClientConnected) {
                     btServer.send(BridgeJson.envelope(MessageType.MEDIA_ART, art))
+                }
+            }
+        }
+
+        scope.launch {
+            MediaSessionRepository.queue.collect { q ->
+                if (btServer.isClientConnected) {
+                    btServer.send(BridgeJson.envelope(MessageType.MEDIA_QUEUE, q))
+                }
+            }
+        }
+
+        scope.launch {
+            callBridge.bridgeState.collect { bs ->
+                if (btServer.isClientConnected) {
+                    btServer.send(BridgeJson.envelope(MessageType.BRIDGE_STATE_UPDATE, bs))
                 }
             }
         }
@@ -343,6 +378,8 @@ class HostForegroundService : Service() {
         stopPeekStream()
         unregisterSystemReceivers()
         liteBeatBridge.unregister()
+        callBridge.detach()
+        mediaBrowser.disconnect()
         telecom.stopListening()
         controls.unregisterListeners()
         btServer.stop()
@@ -390,8 +427,10 @@ class HostForegroundService : Service() {
                 MediaSessionRepository.albumArt.value?.let { art ->
                     btServer.send(BridgeJson.envelope(MessageType.MEDIA_ART, art))
                 }
+                btServer.send(BridgeJson.envelope(MessageType.MEDIA_QUEUE, MediaSessionRepository.queue.value))
                 telecom.syncCallState()
                 btServer.send(BridgeJson.envelope(MessageType.CALL_STATE, telecom.callState.value))
+                btServer.send(BridgeJson.envelope(MessageType.BRIDGE_STATE_UPDATE, callBridge.bridgeState.value))
                 btServer.send(BridgeJson.envelope(MessageType.MIRROR_STATUS, mirrorManager.status.value))
             }
 
@@ -459,6 +498,49 @@ class HostForegroundService : Service() {
                     if (!ok) sendResult(envelope.id, MessageType.MEDIA_SEEK, false, msg)
                     delay(150L)
                     MediaSessionRepository.refreshSessions()
+                }
+            }
+
+            MessageType.MEDIA_SKIP_TO_QUEUE -> {
+                val payload = runCatching { BridgeJson.decodePayload<MediaSkipQueuePayload>(envelope) }.getOrNull()
+                if (payload != null) {
+                    val (ok, msg) = MediaSessionRepository.skipToQueueItem(payload.queueId)
+                    if (!ok) sendResult(envelope.id, MessageType.MEDIA_SKIP_TO_QUEUE, false, msg)
+                    delay(250L)
+                    MediaSessionRepository.refreshSessions()
+                }
+            }
+
+            MessageType.MEDIA_SEARCH_PLAY -> {
+                val payload = runCatching { BridgeJson.decodePayload<MediaSearchPlayPayload>(envelope) }.getOrNull()
+                if (payload != null) {
+                    val (ok, msg) = MediaSessionRepository.searchAndPlay(payload.query, payload.packageName)
+                    sendResult(envelope.id, MessageType.MEDIA_SEARCH_PLAY, ok, msg)
+                    delay(1_200L)
+                    MediaSessionRepository.refreshSessions()
+                }
+            }
+
+            MessageType.MEDIA_BROWSE_REQUEST -> {
+                val payload = runCatching { BridgeJson.decodePayload<MediaBrowseRequestPayload>(envelope) }.getOrNull()
+                    ?: MediaBrowseRequestPayload()
+                mediaBrowser.browse(payload.packageName, payload.parentId) { res ->
+                    scope.launch {
+                        btServer.send(BridgeJson.envelope(MessageType.MEDIA_BROWSE_RESULT, res, id = envelope.id))
+                    }
+                }
+            }
+
+            MessageType.MEDIA_PLAY_ID -> {
+                val payload = runCatching { BridgeJson.decodePayload<MediaPlayIdPayload>(envelope) }.getOrNull()
+                if (payload != null) {
+                    mediaBrowser.playFromMediaId(payload.packageName, payload.mediaId) { ok, msg ->
+                        scope.launch {
+                            if (!ok) sendResult(envelope.id, MessageType.MEDIA_PLAY_ID, false, msg)
+                            delay(500L)
+                            MediaSessionRepository.refreshSessions()
+                        }
+                    }
                 }
             }
 
@@ -555,6 +637,16 @@ class HostForegroundService : Service() {
                 }
             }
 
+            MessageType.SET_USB_TETHER -> {
+                val payload = runCatching { BridgeJson.decodePayload<BoolTogglePayload>(envelope) }.getOrNull()
+                if (payload != null) {
+                    val (ok, msg) = app.shizukuManager.setUsbTethering(payload.enabled)
+                    if (!ok) sendResult(envelope.id, MessageType.SET_USB_TETHER, false, msg)
+                    delay(650L)
+                    pushTelemetry()
+                }
+            }
+
             MessageType.SET_TORCH -> {
                 val payload = runCatching { BridgeJson.decodePayload<BoolTogglePayload>(envelope) }.getOrNull()
                 if (payload != null) {
@@ -608,6 +700,67 @@ class HostForegroundService : Service() {
                 if (!ok) sendResult(envelope.id, MessageType.LOCK_PHONE, false, msg)
                 delay(350L)
                 pushTelemetry()
+            }
+
+            MessageType.WAKE_PHONE -> {
+                val (ok, msg) = app.shizukuManager.wakePhone()
+                if (!ok) sendResult(envelope.id, MessageType.WAKE_PHONE, false, msg)
+                delay(350L)
+                pushTelemetry()
+            }
+
+            MessageType.GET_RECENT_APPS -> {
+                scope.launch(Dispatchers.IO) {
+                    val apps = loadFilteredRecentApps()
+                    btServer.send(
+                        BridgeJson.envelope(
+                            MessageType.RECENT_APPS_RESULT,
+                            RecentAppsResultPayload(apps = apps),
+                            id = envelope.id
+                        )
+                    )
+                }
+            }
+
+            MessageType.CLOSE_APP -> {
+                val req = runCatching { BridgeJson.decodePayload<CloseAppPayload>(envelope) }.getOrNull()
+                if (req != null) {
+                    scope.launch(Dispatchers.IO) {
+                        val protected = getProtectedPackages()
+                        if (req.packageName in protected) {
+                            sendResult(envelope.id, MessageType.CLOSE_APP, false, "Protected system/bridge app")
+                        } else {
+                            val (ok, msg) = app.shizukuManager.closeApp(req.packageName, req.taskId)
+                            if (!ok) sendResult(envelope.id, MessageType.CLOSE_APP, false, msg)
+                        }
+                        delay(250L)
+                        btServer.send(
+                            BridgeJson.envelope(
+                                MessageType.RECENT_APPS_RESULT,
+                                RecentAppsResultPayload(apps = loadFilteredRecentApps())
+                            )
+                        )
+                    }
+                }
+            }
+
+            MessageType.CLEAR_RECENT_APPS -> {
+                scope.launch(Dispatchers.IO) {
+                    val apps = loadFilteredRecentApps()
+                    var closed = 0
+                    for (entry in apps) {
+                        val (ok, _) = app.shizukuManager.closeApp(entry.packageName, entry.taskId)
+                        if (ok) closed++
+                    }
+                    sendResult(envelope.id, MessageType.CLEAR_RECENT_APPS, true, "Closed $closed background apps")
+                    delay(350L)
+                    btServer.send(
+                        BridgeJson.envelope(
+                            MessageType.RECENT_APPS_RESULT,
+                            RecentAppsResultPayload(apps = loadFilteredRecentApps())
+                        )
+                    )
+                }
             }
 
             // --- Bluetooth Peek Mode + Text/UI Dump Control (Zero Hotspot) ---
@@ -773,6 +926,43 @@ class HostForegroundService : Service() {
                 }
             }
 
+            // --- Hybrid Remote Call Audio Bridge ---
+            MessageType.BRIDGE_OUTGOING_CALL -> {
+                val req = runCatching { BridgeJson.decodePayload<BridgeOutgoingCallPayload>(envelope) }.getOrNull()
+                if (req != null) {
+                    scope.launch(Dispatchers.IO) {
+                        val (ok, msg) = callBridge.startOutgoingBridge(req.targetNumber, req.controllerNumber)
+                        if (!ok) sendResult(envelope.id, MessageType.BRIDGE_OUTGOING_CALL, false, msg)
+                    }
+                }
+            }
+
+            MessageType.BRIDGE_INCOMING_ACCEPT -> {
+                runCatching { BridgeJson.decodePayload<BridgeIncomingPayload>(envelope) }
+                val (ok, msg) = callBridge.handleIncomingBridgeAction(accept = true)
+                if (!ok) sendResult(envelope.id, MessageType.BRIDGE_INCOMING_ACCEPT, false, msg)
+            }
+
+            MessageType.BRIDGE_INCOMING_DECLINE -> {
+                runCatching { BridgeJson.decodePayload<BridgeIncomingPayload>(envelope) }
+                val (ok, msg) = callBridge.handleIncomingBridgeAction(accept = false)
+                if (!ok) sendResult(envelope.id, MessageType.BRIDGE_INCOMING_DECLINE, false, msg)
+            }
+
+            MessageType.BRIDGE_HANGUP_ALL -> {
+                callBridge.hangupAll()
+            }
+
+            MessageType.BRIDGE_SETUP_FORWARDING -> {
+                val req = runCatching { BridgeJson.decodePayload<BridgeSetupForwardingPayload>(envelope) }.getOrNull()
+                if (req != null) {
+                    scope.launch(Dispatchers.IO) {
+                        val (ok, msg) = telecom.dialUssd(req.ussdCode)
+                        sendResult(envelope.id, MessageType.BRIDGE_SETUP_FORWARDING, ok, msg)
+                    }
+                }
+            }
+
             // --- SMS Inbox & 1:1 Notification Actions / Dismiss Sync ---
             MessageType.GET_SMS_INBOX -> {
                 val req = runCatching { BridgeJson.decodePayload<SmsQueryPayload>(envelope) }.getOrNull()
@@ -861,6 +1051,7 @@ class HostForegroundService : Service() {
             mobileDataEnabled = controls.isMobileDataEnabled(),
             wifiEnabled = controls.isWifiEnabled(),
             hotspotEnabled = controls.isHotspotEnabled() || mirrorManager.isHotspotActive(),
+            usbTetherEnabled = controls.isUsbTetheringEnabled(),
             shizukuAvailable = shizuku.binderAlive,
             shizukuAuthorized = shizuku.permissionGranted,
             shizukuBound = shizuku.serviceBound,
@@ -884,6 +1075,58 @@ class HostForegroundService : Service() {
         if (btServer.isClientConnected) {
             btServer.send(BridgeJson.envelope(MessageType.TELEMETRY, telemetry))
         }
+    }
+
+    private suspend fun loadFilteredRecentApps(): List<RecentAppEntry> {
+        val rawJson = app.shizukuManager.listRecentAppsJson()
+        val protected = getProtectedPackages()
+        val pm = packageManager
+        return runCatching {
+            val arr = JSONArray(rawJson)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val pkg = obj.optString("pkg")
+                    val tid = obj.optInt("taskId", -1)
+                    if (pkg.isBlank() || pkg in protected) continue
+                    val label = runCatching {
+                        val ai = pm.getApplicationInfo(pkg, 0)
+                        pm.getApplicationLabel(ai).toString()
+                    }.getOrDefault(pkg)
+                    add(RecentAppEntry(packageName = pkg, label = label, taskId = tid))
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun getProtectedPackages(): Set<String> {
+        val set = HashSet<String>(
+            listOf(
+                packageName,
+                "moe.shizuku.privileged.api",
+                "com.android.systemui",
+                "android",
+                "com.android.phone",
+                "com.android.telecom",
+                "com.android.server.telecom",
+                "com.miui.home",
+                "com.android.launcher",
+                "com.android.launcher3",
+                "com.google.android.inputmethod.latin"
+            )
+        )
+        runCatching {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            packageManager.resolveActivity(homeIntent, 0)?.activityInfo?.packageName?.let { set.add(it) }
+        }
+        runCatching {
+            val ime = android.provider.Settings.Secure.getString(
+                contentResolver,
+                android.provider.Settings.Secure.DEFAULT_INPUT_METHOD
+            )
+            ime?.substringBefore("/")?.takeIf { it.isNotBlank() }?.let { set.add(it) }
+        }
+        return set
     }
 
     private suspend fun pushMediaState() {
