@@ -1,10 +1,13 @@
 package com.ghostbridge.app.host.telecom
 
+import android.content.Context
 import android.telecom.Call
 import com.ghostbridge.app.data.log.DiagnosticLog
 import com.ghostbridge.app.data.model.BridgeCallState
 import com.ghostbridge.app.data.model.BridgeStateUpdatePayload
+import com.ghostbridge.app.data.model.CallActionType
 import com.ghostbridge.app.data.model.normalizePhoneLast10
+import com.ghostbridge.app.ui.permissions.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,6 +25,7 @@ import kotlinx.coroutines.launch
  * - Automatic teardown + auto-unmute on DISCONNECTED or timeout; survives mid-call BT disconnect!
  */
 class HostCallBridgeManager(
+    private val context: Context,
     private val scope: CoroutineScope,
     private val telecom: HostTelecomController
 ) : GhostBridgeInCallService.BridgeCallListener {
@@ -67,8 +71,11 @@ class HostCallBridgeManager(
     }
 
     suspend fun startOutgoingBridge(targetNumber: String, controllerNumber: String): Pair<Boolean, String> {
-        val inc = GhostBridgeInCallService.instance
-            ?: return failAndReset("Set GhostBridge as Default Phone App on Redmi for Call Bridge")
+        // Check Default Dialer role — NOT GhostBridgeInCallService.instance, because Android
+        // only binds InCallService AFTER a call actually starts (so instance is null when idle!).
+        if (!PermissionHelper.isDefaultDialer(context)) {
+            return failAndReset("Set GhostBridge as Default Phone App on Redmi for Call Bridge")
+        }
 
         val tLast10 = normalizePhoneLast10(targetNumber)
         val cLast10 = normalizePhoneLast10(controllerNumber)
@@ -98,18 +105,26 @@ class HostCallBridgeManager(
             delay(20_000L)
             if (_bridgeState.value.state == BridgeCallState.DIALING_CONTROLLER) {
                 DiagnosticLog.error(tag, "DIALING_CONTROLLER timed out after 20s")
-                inc.disconnectAllCalls()
-                inc.setBridgeMuted(false)
+                val inc = GhostBridgeInCallService.instance
+                if (inc != null) {
+                    inc.disconnectAllCalls()
+                    inc.setBridgeMuted(false)
+                } else {
+                    telecom.performAction(CallActionType.REJECT_OR_END)
+                }
                 failAndReset("Samsung did not answer within 20s")
             }
         }
         return true to "Dialing Samsung..."
     }
 
-    fun handleIncomingBridgeAction(accept: Boolean): Pair<Boolean, String> {
+    suspend fun handleIncomingBridgeAction(accept: Boolean): Pair<Boolean, String> {
         val inc = GhostBridgeInCallService.instance
-            ?: return false to "InCallService not bound on Redmi"
-        val rejected = inc.rejectRingingCall()
+        val rejected = if (inc != null) {
+            inc.rejectRingingCall()
+        } else {
+            telecom.performAction(CallActionType.REJECT_OR_END).first
+        }
         if (rejected) {
             DiagnosticLog.info(tag, if (accept) "Rejected incoming call to trigger Busy-Forward -> Samsung" else "Rejected incoming call (decline)")
             return true to if (accept) "Forwarding call to Samsung..." else "Declined"

@@ -175,7 +175,7 @@ class HostForegroundService : Service() {
         btServer = HostBluetoothServer(applicationContext, scope)
         controls = HostDeviceControls(applicationContext)
         telecom = HostTelecomController(applicationContext, app.shizukuManager)
-        callBridge = HostCallBridgeManager(scope, telecom)
+        callBridge = HostCallBridgeManager(applicationContext, scope, telecom)
         callBridge.attach()
         mediaBrowser = HostMediaBrowserClient(applicationContext)
         mirrorManager = HostMirrorManager(applicationContext, scope, app.shizukuManager)
@@ -939,14 +939,18 @@ class HostForegroundService : Service() {
 
             MessageType.BRIDGE_INCOMING_ACCEPT -> {
                 runCatching { BridgeJson.decodePayload<BridgeIncomingPayload>(envelope) }
-                val (ok, msg) = callBridge.handleIncomingBridgeAction(accept = true)
-                if (!ok) sendResult(envelope.id, MessageType.BRIDGE_INCOMING_ACCEPT, false, msg)
+                scope.launch(Dispatchers.IO) {
+                    val (ok, msg) = callBridge.handleIncomingBridgeAction(accept = true)
+                    if (!ok) sendResult(envelope.id, MessageType.BRIDGE_INCOMING_ACCEPT, false, msg)
+                }
             }
 
             MessageType.BRIDGE_INCOMING_DECLINE -> {
                 runCatching { BridgeJson.decodePayload<BridgeIncomingPayload>(envelope) }
-                val (ok, msg) = callBridge.handleIncomingBridgeAction(accept = false)
-                if (!ok) sendResult(envelope.id, MessageType.BRIDGE_INCOMING_DECLINE, false, msg)
+                scope.launch(Dispatchers.IO) {
+                    val (ok, msg) = callBridge.handleIncomingBridgeAction(accept = false)
+                    if (!ok) sendResult(envelope.id, MessageType.BRIDGE_INCOMING_DECLINE, false, msg)
+                }
             }
 
             MessageType.BRIDGE_HANGUP_ALL -> {
