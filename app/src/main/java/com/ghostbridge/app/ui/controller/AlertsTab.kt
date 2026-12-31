@@ -3,10 +3,10 @@ package com.ghostbridge.app.ui.controller
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,9 +45,9 @@ import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,11 +70,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.ghostbridge.app.data.model.AlertEventPayload
@@ -86,16 +90,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class AlertsSubTab(val label: String) {
-    LIVE("Live Feed"),
-    INBOX("SMS Inbox")
-}
-
-private enum class AlertFilter(val label: String) {
+private enum class AlertsPill(val label: String) {
     ALL("All"),
-    OTP("OTP"),
+    OTP("OTPs"),
     SMS("SMS"),
-    APPS("Apps")
+    APPS("Apps"),
+    INBOX("Inbox")
 }
 
 private val URL_REGEX = Regex("""((?:https?://|www\.)[^\s<>"{}|\\^`\[\]]+|[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:/[^\s<>"{}|\\^`\[\]]*)?)""")
@@ -113,7 +113,8 @@ fun AlertsTab(
     onDismissNotification: (notifKey: String) -> Unit,
     onClearAll: () -> Unit
 ) {
-    var subTab by rememberSaveable { mutableStateOf(AlertsSubTab.LIVE) }
+    val haptics = LocalHapticFeedback.current
+    var activePill by rememberSaveable { mutableStateOf(AlertsPill.ALL) }
     var smsQuery by rememberSaveable { mutableStateOf("") }
     var selectedSms by remember { mutableStateOf<SmsMessageEntry?>(null) }
     var selectedAlert by remember { mutableStateOf<AlertEventPayload?>(null) }
@@ -133,64 +134,144 @@ fun AlertsTab(
         }
     }
 
-    LaunchedEffect(subTab, isConnected) {
-        if (subTab == AlertsSubTab.INBOX && isConnected) {
+    LaunchedEffect(activePill, isConnected) {
+        if (activePill == AlertsPill.INBOX && isConnected) {
             onLoadSmsInbox(smsQuery)
         }
     }
 
     LaunchedEffect(smsQuery) {
-        if (subTab == AlertsSubTab.INBOX && isConnected) {
+        if (activePill == AlertsPill.INBOX && isConnected) {
             delay(300L)
             onLoadSmsInbox(smsQuery)
+        }
+    }
+
+    // Latest Extracted OTP Hero Banner (matches Image 6!)
+    val latestOtp = remember(alerts, smsInbox) {
+        alerts.firstOrNull { !it.otpCode.isNullOrBlank() }?.let {
+            Triple(it.otpCode.orEmpty(), it.appName.ifBlank { "SMS" }, formatRelativeTime(it.timestampMs))
+        } ?: smsInbox.firstOrNull { !it.otpCode.isNullOrBlank() }?.let {
+            Triple(it.otpCode.orEmpty(), it.contactName.ifBlank { it.address }, formatRelativeTime(it.timestampMs))
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            AlertsSubTab.entries.forEach { tab ->
-                FilterChip(
-                    selected = subTab == tab,
-                    onClick = { subTab = tab },
-                    label = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (tab == AlertsSubTab.LIVE) Icons.Rounded.Notifications else Icons.Rounded.Inbox,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+        if (latestOtp != null) {
+            val (code, source, whenText) = latestOtp
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = GhostColors.OtpContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Rounded.VpnKey,
+                            contentDescription = null,
+                            tint = GhostColors.OtpText,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "LATEST EXTRACTED OTP",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = GhostColors.OtpText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "$source • $whenText",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GhostColors.OtpText.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = formatOtpSpaced(code),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = GhostColors.OtpText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onCopyOtp(code)
+                            },
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = GhostColors.OtpButton,
+                                contentColor = Color.White
                             )
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(6.dp))
-                            val countSuffix = if (tab == AlertsSubTab.LIVE && alerts.isNotEmpty()) " (${alerts.size})" else ""
-                            Text("${tab.label}$countSuffix")
+                            Text("Copy Code", style = MaterialTheme.typography.labelLarge)
                         }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
+                    }
+                }
             }
         }
 
-        when (subTab) {
-            AlertsSubTab.LIVE -> LiveAlertsView(
-                isConnected = isConnected,
-                alerts = alerts,
-                iconCache = iconCache,
-                onCopyOtp = onCopyOtp,
-                onOpenAlert = { selectedAlert = it },
-                onOpenSmsInbox = { subTab = AlertsSubTab.INBOX },
-                onTriggerAction = { key, idx -> onTriggerAction(key, idx, null) },
-                onDismissNotification = onDismissNotification,
-                onClearAll = onClearAll
-            )
+        // Clean Filter Pill Strip + Clear All
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AlertsPill.entries.forEach { pill ->
+                    val selected = activePill == pill
+                    FilterChip(
+                        selected = selected,
+                        onClick = { activePill = pill },
+                        shape = RoundedCornerShape(50),
+                        label = {
+                            Text(pill.label, style = MaterialTheme.typography.labelMedium)
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = GhostColors.PrimaryContainer,
+                            selectedLabelColor = GhostColors.OnPrimaryContainer
+                        )
+                    )
+                }
+            }
+            if (activePill != AlertsPill.INBOX && alerts.isNotEmpty()) {
+                IconButton(onClick = onClearAll, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.Rounded.DeleteOutline,
+                        contentDescription = "Clear All",
+                        tint = GhostColors.TextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
 
-            AlertsSubTab.INBOX -> SmsInboxView(
+        when (activePill) {
+            AlertsPill.INBOX -> SmsInboxView(
                 isConnected = isConnected,
                 query = smsQuery,
                 messages = smsInbox,
@@ -198,6 +279,18 @@ fun AlertsTab(
                 onRefresh = { onLoadSmsInbox(smsQuery) },
                 onOpenMessage = { selectedSms = it },
                 onCopyOtp = onCopyOtp
+            )
+
+            else -> LiveAlertsView(
+                isConnected = isConnected,
+                activePill = activePill,
+                alerts = alerts,
+                iconCache = iconCache,
+                onCopyOtp = onCopyOtp,
+                onOpenAlert = { selectedAlert = it },
+                onOpenSmsInbox = { activePill = AlertsPill.INBOX },
+                onTriggerAction = { key, idx -> onTriggerAction(key, idx, null) },
+                onDismissNotification = onDismissNotification
             )
         }
     }
@@ -244,261 +337,213 @@ fun AlertsTab(
 @Composable
 private fun LiveAlertsView(
     isConnected: Boolean,
+    activePill: AlertsPill,
     alerts: List<AlertEventPayload>,
     iconCache: Map<String, Bitmap>,
     onCopyOtp: (String) -> Unit,
     onOpenAlert: (AlertEventPayload) -> Unit,
     onOpenSmsInbox: () -> Unit,
     onTriggerAction: (notifKey: String, actionIndex: Int) -> Unit,
-    onDismissNotification: (notifKey: String) -> Unit,
-    onClearAll: () -> Unit
+    onDismissNotification: (notifKey: String) -> Unit
 ) {
-    var filter by rememberSaveable { mutableStateOf(AlertFilter.ALL) }
-    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
-
-    val otpCount = remember(alerts) { alerts.count { !it.otpCode.isNullOrBlank() } }
-    val smsCount = remember(alerts) { alerts.count { it.sourceType == AlertSourceType.SMS } }
-    val appsCount = remember(alerts) { alerts.count { it.sourceType == AlertSourceType.NOTIFICATION } }
-
-    val filtered = remember(alerts, filter) {
-        when (filter) {
-            AlertFilter.ALL -> alerts
-            AlertFilter.OTP -> alerts.filter { !it.otpCode.isNullOrBlank() }
-            AlertFilter.SMS -> alerts.filter { it.sourceType == AlertSourceType.SMS }
-            AlertFilter.APPS -> alerts.filter { it.sourceType == AlertSourceType.NOTIFICATION }
+    val filtered = remember(alerts, activePill) {
+        when (activePill) {
+            AlertsPill.OTP -> alerts.filter { !it.otpCode.isNullOrBlank() }
+            AlertsPill.SMS -> alerts.filter { it.sourceType == AlertSourceType.SMS }
+            AlertsPill.APPS -> alerts.filter { it.sourceType == AlertSourceType.NOTIFICATION }
+            else -> alerts
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            AlertFilter.entries.forEach { f ->
-                val count = when (f) {
-                    AlertFilter.ALL -> alerts.size
-                    AlertFilter.OTP -> otpCount
-                    AlertFilter.SMS -> smsCount
-                    AlertFilter.APPS -> appsCount
-                }
-                FilterChip(
-                    selected = filter == f,
-                    onClick = { filter = f },
-                    label = {
-                        Text(
-                            text = if (count > 0) "${f.label} $count" else f.label,
-                            style = MaterialTheme.typography.labelSmall
+    if (filtered.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = GhostColors.SurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(GhostColors.PrimaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = GhostColors.Primary,
+                            modifier = Modifier.size(28.dp)
                         )
                     }
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            IconButton(onClick = onClearAll, enabled = alerts.isNotEmpty(), modifier = Modifier.size(36.dp)) {
-                Icon(
-                    Icons.Rounded.DeleteOutline,
-                    contentDescription = "Clear Alerts",
-                    tint = if (alerts.isNotEmpty()) GhostColors.Danger else GhostColors.TextSecondary.copy(alpha = 0.5f),
-                    modifier = Modifier.size(20.dp)
-                )
+                    Text(
+                        text = if (alerts.isEmpty()) "All Caught Up" else "No ${activePill.label} alerts yet",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = GhostColors.TextPrimary
+                    )
+                    Text(
+                        text = if (isConnected) {
+                            "Listening live over Bluetooth for Redmi SMS, OTP codes, and mirrored app notifications."
+                        } else {
+                            "Connect to your Redmi Host to receive live alerts."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GhostColors.TextSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    FilledTonalButton(onClick = onOpenSmsInbox, shape = RoundedCornerShape(50)) {
+                        Icon(Icons.Rounded.Inbox, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open SMS Inbox")
+                    }
+                }
             }
         }
+    } else {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(filtered, key = { it.id }) { event ->
+                val hasOtp = !event.otpCode.isNullOrBlank()
+                val appBmp = iconCache[event.packageName]?.takeIf { !it.isRecycled }
+                val labelColor = if (event.sourceType == AlertSourceType.SMS || hasOtp) {
+                    GhostColors.Primary
+                } else {
+                    GhostColors.Secondary
+                }
 
-        if (filtered.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Card(
+                Surface(
                     shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-                    border = BorderStroke(1.dp, GhostColors.Border.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+                    color = GhostColors.SurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable { onOpenAlert(event) }
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isConnected) GhostColors.Primary.copy(alpha = 0.14f)
-                                    else GhostColors.SurfaceVariant
-                                ),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.NotificationsActive,
-                                contentDescription = null,
-                                tint = if (isConnected) GhostColors.Primary else GhostColors.TextSecondary,
-                                modifier = Modifier.size(28.dp)
+                            if (appBmp != null) {
+                                Image(
+                                    bitmap = appBmp.asImageBitmap(),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = when {
+                                        hasOtp -> Icons.Rounded.VpnKey
+                                        event.sourceType == AlertSourceType.SMS -> Icons.Rounded.Sms
+                                        else -> Icons.Rounded.Notifications
+                                    },
+                                    contentDescription = null,
+                                    tint = labelColor,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = event.appName.ifBlank { event.sourceType.name },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = labelColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = formatRelativeTime(event.timestampMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GhostColors.TextSecondary
                             )
                         }
-                        Text(
-                            text = if (alerts.isEmpty()) "All Caught Up" else "No ${filter.label} alerts yet",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = GhostColors.TextPrimary
-                        )
-                        Text(
-                            text = if (isConnected) {
-                                "Listening live over Bluetooth for Redmi SMS, OTP codes, and 1:1 app notifications."
-                            } else {
-                                "Connect to your Redmi Host to receive live notifications & OTP alerts."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = GhostColors.TextSecondary,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        OutlinedButton(onClick = onOpenSmsInbox, shape = RoundedCornerShape(12.dp)) {
-                            Icon(Icons.Rounded.Inbox, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Open SMS Inbox")
+
+                        if (event.title.isNotBlank()) {
+                            Text(
+                                text = event.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = GhostColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                    }
-                }
-            }
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                items(filtered, key = { it.id }) { event ->
-                    val hasOtp = !event.otpCode.isNullOrBlank()
-                    val appBmp = iconCache[event.packageName]?.takeIf { !it.isRecycled }
-                    val accent = when {
-                        hasOtp -> GhostColors.Primary
-                        event.sourceType == AlertSourceType.SMS -> GhostColors.Secondary
-                        else -> GhostColors.TextSecondary
-                    }
+                        if (event.body.isNotBlank()) {
+                            Text(
+                                text = event.body,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = GhostColors.TextSecondary,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
 
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-                        border = BorderStroke(
-                            1.dp,
-                            if (hasOtp) GhostColors.Primary.copy(alpha = 0.55f) else GhostColors.Border.copy(alpha = 0.55f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { onOpenAlert(event) }
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        // Compact Tonal Pill Action Row (matches Image 6!)
+                        Row(
+                            modifier = Modifier.padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (appBmp != null) {
-                                    Image(
-                                        bitmap = appBmp.asImageBitmap(),
-                                        contentDescription = null,
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                    )
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .clip(CircleShape)
-                                            .background(accent.copy(alpha = 0.16f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = when {
-                                                hasOtp -> Icons.Rounded.VpnKey
-                                                event.sourceType == AlertSourceType.SMS -> Icons.Rounded.Sms
-                                                else -> Icons.Rounded.Notifications
-                                            },
-                                            contentDescription = null,
-                                            tint = accent,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = listOf(event.appName.ifBlank { event.sourceType.name }, event.subText)
-                                        .filter { it.isNotBlank() }
-                                        .joinToString(" • "),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = accent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = timeFmt.format(Date(event.timestampMs)),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = GhostColors.TextSecondary
-                                )
-                                if (event.notifKey.isNotBlank()) {
-                                    IconButton(
-                                        onClick = { onDismissNotification(event.notifKey) },
-                                        modifier = Modifier.size(26.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Close,
-                                            contentDescription = "Dismiss on Redmi",
-                                            tint = GhostColors.TextSecondary,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (event.title.isNotBlank()) {
-                                Text(
-                                    text = event.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = GhostColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (event.body.isNotBlank()) {
-                                Text(
-                                    text = event.body,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = GhostColors.TextSecondary,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
                             if (hasOtp) {
                                 val code = event.otpCode.orEmpty()
-                                OtpCopyBar(code = code, onCopy = { onCopyOtp(code) })
+                                ActionPillButton(
+                                    label = "Copy $code",
+                                    highlighted = true,
+                                    onClick = { onCopyOtp(code) }
+                                )
                             }
-
-                            if (event.notifKey.isNotBlank() && event.actions.isNotEmpty()) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    event.actions.take(2).forEach { act ->
-                                        OutlinedButton(
-                                            onClick = {
-                                                if (act.hasRemoteInput) onOpenAlert(event)
-                                                else onTriggerAction(event.notifKey, act.index)
-                                            },
-                                            shape = RoundedCornerShape(10.dp)
-                                        ) {
-                                            if (act.hasRemoteInput) {
-                                                Icon(Icons.Rounded.Reply, contentDescription = null, modifier = Modifier.size(14.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                            }
-                                            Text(act.title, style = MaterialTheme.typography.labelSmall)
-                                        }
+                            event.actions.take(if (hasOtp) 1 else 2).forEach { act ->
+                                ActionPillButton(
+                                    label = act.title,
+                                    onClick = {
+                                        if (act.hasRemoteInput) onOpenAlert(event)
+                                        else onTriggerAction(event.notifKey, act.index)
                                     }
-                                }
+                                )
+                            }
+                            if (event.notifKey.isNotBlank()) {
+                                ActionPillButton(
+                                    label = "Dismiss",
+                                    onClick = { onDismissNotification(event.notifKey) }
+                                )
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ActionPillButton(
+    label: String,
+    highlighted: Boolean = false,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = if (highlighted) GhostColors.PrimaryContainer else GhostColors.SurfaceElevated
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (highlighted) GhostColors.OnPrimaryContainer else GhostColors.TextPrimary,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            maxLines = 1
+        )
     }
 }
 
@@ -525,7 +570,7 @@ private fun SmsInboxView(
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 placeholder = { Text("Search Redmi SMS inbox...") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(50),
                 modifier = Modifier.weight(1f)
             )
             IconButton(onClick = onRefresh, enabled = isConnected) {
@@ -536,37 +581,29 @@ private fun SmsInboxView(
         if (messages.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    text = if (!isConnected) {
-                        "Connect to Redmi Host to read SMS inbox"
-                    } else {
-                        "No messages loaded yet. Check READ_SMS permission on Host."
-                    },
+                    text = if (!isConnected) "Connect to Redmi Host to read SMS inbox" else "No messages loaded yet.",
                     style = MaterialTheme.typography.bodySmall,
                     color = GhostColors.TextSecondary,
                     textAlign = TextAlign.Center
                 )
             }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 items(messages, key = { it.id }) { sms ->
                     val hasOtp = !sms.otpCode.isNullOrBlank()
                     val displayName = sms.contactName.ifBlank { sms.address }
                     val avatarColor = remember(displayName) { pickAvatarColor(displayName) }
 
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-                        border = BorderStroke(
-                            1.dp,
-                            if (hasOtp) GhostColors.Primary.copy(alpha = 0.55f) else GhostColors.Border.copy(alpha = 0.45f)
-                        ),
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = GhostColors.SurfaceVariant,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(22.dp))
                             .clickable { onOpenMessage(sms) }
                     ) {
                         Column(
-                            modifier = Modifier.padding(13.dp),
+                            modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
@@ -575,9 +612,9 @@ private fun SmsInboxView(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(38.dp)
+                                        .size(40.dp)
                                         .clip(CircleShape)
-                                        .background(avatarColor.copy(alpha = 0.20f)),
+                                        .background(avatarColor.copy(alpha = 0.22f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -621,14 +658,18 @@ private fun SmsInboxView(
                                 Icon(
                                     Icons.Rounded.ChevronRight,
                                     contentDescription = "Open SMS",
-                                    tint = GhostColors.TextSecondary.copy(alpha = 0.7f),
+                                    tint = GhostColors.TextSecondary,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
 
                             if (hasOtp) {
                                 val code = sms.otpCode.orEmpty()
-                                OtpCopyBar(code = code, onCopy = { onCopyOtp(code) })
+                                ActionPillButton(
+                                    label = "Copy OTP $code",
+                                    highlighted = true,
+                                    onClick = { onCopyOtp(code) }
+                                )
                             }
                         }
                     }
@@ -669,16 +710,14 @@ private fun SmsReaderDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(28.dp),
             color = GhostColors.Surface,
-            border = BorderStroke(1.dp, GhostColors.Border),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 28.dp)
                 .heightIn(max = 620.dp)
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -722,10 +761,9 @@ private fun SmsReaderDialog(
                 }
 
                 Spacer(Modifier.height(10.dp))
-                HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.6f))
+                HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.5f))
                 Spacer(Modifier.height(12.dp))
 
-                // Conversation thread / full selectable SMS viewer
                 Column(
                     modifier = Modifier
                         .weight(1f, fill = false)
@@ -736,21 +774,12 @@ private fun SmsReaderDialog(
                         val isFocus = msg.id == selected.id
                         Surface(
                             shape = RoundedCornerShape(
-                                topStart = if (msg.isSent) 16.dp else 4.dp,
-                                topEnd = if (msg.isSent) 4.dp else 16.dp,
-                                bottomStart = 16.dp,
-                                bottomEnd = 16.dp
+                                topStart = if (msg.isSent) 18.dp else 6.dp,
+                                topEnd = if (msg.isSent) 6.dp else 18.dp,
+                                bottomStart = 18.dp,
+                                bottomEnd = 18.dp
                             ),
-                            color = if (msg.isSent) {
-                                GhostColors.Primary.copy(alpha = 0.16f)
-                            } else if (isFocus) {
-                                GhostColors.SurfaceElevated
-                            } else {
-                                GhostColors.SurfaceVariant
-                            },
-                            border = if (isFocus) {
-                                BorderStroke(1.dp, GhostColors.Primary.copy(alpha = 0.55f))
-                            } else null,
+                            color = if (msg.isSent || isFocus) GhostColors.PrimaryContainer else GhostColors.SurfaceVariant,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -766,7 +795,7 @@ private fun SmsReaderDialog(
                                 }
                                 if (!msg.otpCode.isNullOrBlank()) {
                                     val code = msg.otpCode.orEmpty()
-                                    OtpCopyBar(code = code, onCopy = { onCopyOtp(code) })
+                                    ActionPillButton(label = "Copy OTP $code", highlighted = true, onClick = { onCopyOtp(code) })
                                 }
                                 Text(
                                     text = (if (msg.isSent) "Sent • " else "") + fullDateFmt.format(Date(msg.timestampMs)),
@@ -790,7 +819,7 @@ private fun SmsReaderDialog(
                                 }
                                 OutlinedButton(
                                     onClick = { runCatching { uriHandler.openUri(fullUrl) } },
-                                    shape = RoundedCornerShape(10.dp)
+                                    shape = RoundedCornerShape(50)
                                 ) {
                                     Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(5.dp))
@@ -806,10 +835,10 @@ private fun SmsReaderDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = { onCopyText("SMS", selected.body) },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(50)
                     ) {
                         Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -820,11 +849,7 @@ private fun SmsReaderDialog(
                             onClick = { onDial(selected.address) },
                             enabled = isConnected,
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = GhostColors.Secondary,
-                                contentColor = GhostColors.OnSecondary
-                            )
+                            shape = RoundedCornerShape(50)
                         ) {
                             Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
@@ -856,9 +881,8 @@ private fun AlertDetailDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(28.dp),
             color = GhostColors.Surface,
-            border = BorderStroke(1.dp, GhostColors.Border),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
@@ -905,7 +929,7 @@ private fun AlertDetailDialog(
 
                 if (alert.body.isNotBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(18.dp),
                         color = GhostColors.SurfaceVariant,
                         modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp)
                     ) {
@@ -923,7 +947,7 @@ private fun AlertDetailDialog(
                 }
 
                 if (!alert.otpCode.isNullOrBlank()) {
-                    OtpCopyBar(code = alert.otpCode, onCopy = { onCopyOtp(alert.otpCode) })
+                    ActionPillButton(label = "Copy OTP ${alert.otpCode}", highlighted = true, onClick = { onCopyOtp(alert.otpCode) })
                 }
 
                 if (replyAction != null && alert.notifKey.isNotBlank()) {
@@ -937,13 +961,13 @@ private fun AlertDetailDialog(
                             onValueChange = { replyText = it },
                             placeholder = { Text(replyAction.title) },
                             singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(50),
                             modifier = Modifier.weight(1f)
                         )
                         Button(
                             onClick = { onTriggerAction(replyAction.index, replyText.trim()) },
                             enabled = replyText.isNotBlank(),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(50)
                         ) {
                             Icon(Icons.Rounded.Reply, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
@@ -954,10 +978,10 @@ private fun AlertDetailDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = { onCopyText("Notification", listOf(alert.title, alert.body).filter { it.isNotBlank() }.joinToString("\n")) },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(50)
                     ) {
                         Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(5.dp))
@@ -969,70 +993,33 @@ private fun AlertDetailDialog(
                         }
                     }
                 }
-
-                val otherActions = alert.actions.filterNot { it.hasRemoteInput }
-                if (otherActions.isNotEmpty() && alert.notifKey.isNotBlank()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        otherActions.take(2).forEach { act ->
-                            OutlinedButton(
-                                onClick = { onTriggerAction(act.index, null) },
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text(act.title, style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                }
             }
         }
     }
 }
 
-@Composable
-private fun OtpCopyBar(code: String, onCopy: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = GhostColors.Primary.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, GhostColors.Primary.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = code,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = GhostColors.Primary,
-                modifier = Modifier.weight(1f)
-            )
-            Button(
-                onClick = onCopy,
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = GhostColors.Primary,
-                    contentColor = GhostColors.OnPrimary
-                )
-            ) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Copy OTP")
-            }
-        }
+private fun formatOtpSpaced(code: String): String {
+    return if (code.length == 6) "${code.substring(0, 3)}  ${code.substring(3)}" else code
+}
+
+private fun formatRelativeTime(timestampMs: Long): String {
+    val diffSec = ((System.currentTimeMillis() - timestampMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60 -> "now"
+        diffSec < 3600 -> "${diffSec / 60}m ago"
+        diffSec < 86400 -> "${diffSec / 3600}h ago"
+        else -> SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(timestampMs))
     }
 }
 
 private fun pickAvatarColor(seed: String): Color {
     val palette = listOf(
-        GhostColors.Primary,
-        GhostColors.Secondary,
-        GhostColors.Warning,
-        Color(0xFFA78BFA),
-        Color(0xFFFB7185),
-        Color(0xFF2DD4BF)
+        Color(0xFF4459BD),
+        Color(0xFF006399),
+        Color(0xFF246B50),
+        Color(0xFFAD5225),
+        Color(0xFF7C3AED),
+        Color(0xFF0E7490)
     )
     val idx = (seed.hashCode() and 0x7FFFFFFF) % palette.size
     return palette[idx]

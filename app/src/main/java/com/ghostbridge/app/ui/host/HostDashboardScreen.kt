@@ -8,7 +8,6 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,34 +21,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bluetooth
-import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -80,6 +74,8 @@ import com.ghostbridge.app.data.log.DiagnosticLog
 import com.ghostbridge.app.data.model.ConnectionStatus
 import com.ghostbridge.app.host.service.HostForegroundService
 import com.ghostbridge.app.host.shizuku.LocalAdbShizukuStarter
+import com.ghostbridge.app.ui.components.GhostBrandLogo
+import com.ghostbridge.app.ui.components.LivePulseDot
 import com.ghostbridge.app.ui.permissions.PermissionHelper
 import com.ghostbridge.app.ui.theme.GhostColors
 import kotlinx.coroutines.launch
@@ -102,6 +98,7 @@ fun HostDashboardScreen(
     )
     val serviceRunning by HostForegroundService.isRunning.collectAsState()
     val connState by HostForegroundService.connectionState.collectAsState()
+    val telemetry by HostForegroundService.latestTelemetry.collectAsState()
     val shizukuStatus by app.shizukuManager.status.collectAsState()
     val logs by DiagnosticLog.entries.collectAsState()
 
@@ -123,7 +120,6 @@ fun HostDashboardScreen(
         refreshTick++
     }
 
-    // Re-evaluate checklist whenever user returns from Settings
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -152,24 +148,12 @@ fun HostDashboardScreen(
             PermissionHelper.hasBluetoothScanPermission(context) &&
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || PermissionHelper.hasLocationPermission(context))
     }
-    val notifListenerOk = remember(refreshTick) {
-        PermissionHelper.isNotificationListenerEnabled(context)
-    }
-    val dndAccessOk = remember(refreshTick) {
-        PermissionHelper.isDndAccessGranted(context)
-    }
-    val batteryOptIgnored = remember(refreshTick) {
-        PermissionHelper.isIgnoringBatteryOptimizations(context)
-    }
-    val phonePermsOk = remember(refreshTick) {
-        PermissionHelper.hasPhonePermissions(context)
-    }
-    val smsPermsOk = remember(refreshTick) {
-        PermissionHelper.hasSmsPermissions(context)
-    }
-    val defaultDialerOk = remember(refreshTick) {
-        PermissionHelper.isDefaultDialer(context)
-    }
+    val notifListenerOk = remember(refreshTick) { PermissionHelper.isNotificationListenerEnabled(context) }
+    val dndAccessOk = remember(refreshTick) { PermissionHelper.isDndAccessGranted(context) }
+    val batteryOptIgnored = remember(refreshTick) { PermissionHelper.isIgnoringBatteryOptimizations(context) }
+    val phonePermsOk = remember(refreshTick) { PermissionHelper.hasPhonePermissions(context) }
+    val smsPermsOk = remember(refreshTick) { PermissionHelper.hasSmsPermissions(context) }
+    val defaultDialerOk = remember(refreshTick) { PermissionHelper.isDefaultDialer(context) }
 
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
@@ -178,16 +162,15 @@ fun HostDashboardScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        GhostBrandLogo(color = GhostColors.Primary, size = 24.dp)
                         Text(
-                            "Host Mode",
+                            "Host Control",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            "${Build.MANUFACTURER} ${Build.MODEL} • API ${Build.VERSION.SDK_INT}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = GhostColors.TextSecondary
                         )
                     }
                 },
@@ -215,109 +198,144 @@ fun HostDashboardScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Live Service Banner
-            val bannerColor = when (connState.status) {
-                ConnectionStatus.CONNECTED -> GhostColors.Secondary
-                ConnectionStatus.LISTENING -> GhostColors.Primary
-                ConnectionStatus.ERROR,
-                ConnectionStatus.BLUETOOTH_DISABLED,
-                ConnectionStatus.PERMISSION_MISSING -> GhostColors.Danger
-                else -> GhostColors.Warning
-            }
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-                border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.45f)),
+            // Hero Host Card (matches Image 7!)
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = GhostColors.PrimaryContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(bannerColor.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = if (connState.status == ConnectionStatus.CONNECTED) {
-                                Icons.Rounded.BluetoothConnected
-                            } else {
-                                Icons.Rounded.Bluetooth
-                            },
-                            contentDescription = null,
-                            tint = bannerColor
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "GhostBridge Host",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = GhostColors.OnPrimaryContainer
+                            )
+                            Text(
+                                text = "${if (serviceRunning) "Active" else "Stopped"} • ${Build.MODEL} (API ${Build.VERSION.SDK_INT})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = GhostColors.OnPrimaryContainer.copy(alpha = 0.78f)
+                            )
+                        }
+                        Switch(
+                            checked = serviceRunning,
+                            onCheckedChange = { wantRun ->
+                                if (wantRun) HostForegroundService.start(context) else HostForegroundService.stop(context)
+                            }
                         )
                     }
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = when (connState.status) {
-                                ConnectionStatus.CONNECTED -> "Connected: ${connState.remoteName ?: "Controller"}"
-                                ConnectionStatus.LISTENING -> "Waiting for Controller..."
-                                ConnectionStatus.BLUETOOTH_DISABLED -> "Bluetooth is Off"
-                                ConnectionStatus.PERMISSION_MISSING -> "Permissions Needed"
-                                else -> if (serviceRunning) "Service Starting..." else "Service Stopped"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = GhostColors.TextPrimary
-                        )
-                        Text(
-                            text = if (shizukuStatus.serviceBound) {
-                                "Shizuku Bound (UID ${shizukuStatus.uid}) • ${shizukuStatus.lastStatus}"
-                            } else {
-                                shizukuStatus.lastStatus
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = GhostColors.TextSecondary
-                        )
-                    }
-                    if (!serviceRunning) {
-                        Button(
-                            onClick = { HostForegroundService.start(context) },
-                            colors = ButtonDefaults.buttonColors(containerColor = GhostColors.Primary)
+
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = GhostColors.Surface.copy(alpha = if (GhostColors.IsDark) 0.35f else 0.75f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Start")
+                            LivePulseDot(
+                                color = when (connState.status) {
+                                    ConnectionStatus.CONNECTED -> GhostColors.Secondary
+                                    ConnectionStatus.LISTENING -> GhostColors.Primary
+                                    else -> GhostColors.Danger
+                                },
+                                size = 8.dp,
+                                pulsing = connState.status == ConnectionStatus.CONNECTED
+                            )
+                            Text(
+                                text = when (connState.status) {
+                                    ConnectionStatus.CONNECTED -> "Connected: ${connState.remoteName ?: "Controller"} • RFCOMM"
+                                    ConnectionStatus.LISTENING -> "Waiting for Controller • RFCOMM"
+                                    ConnectionStatus.BLUETOOTH_DISABLED -> "Bluetooth is Off"
+                                    ConnectionStatus.PERMISSION_MISSING -> "Permissions Needed"
+                                    else -> if (serviceRunning) "Service Starting..." else "Service Stopped"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = GhostColors.OnPrimaryContainer
+                            )
                         }
                     }
                 }
             }
 
-            // Screen-Off Safety Controls
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
+            // Core Engines (2-column tonal cards)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Core Engines",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = GhostColors.TextPrimary,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = if (shizukuStatus.serviceBound) GhostColors.PrimaryContainer else GhostColors.SurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(Icons.Rounded.Terminal, contentDescription = null, tint = GhostColors.Primary)
+                            Spacer(Modifier.height(8.dp))
+                            Text("Shizuku Engine", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = GhostColors.TextPrimary)
+                            Text(
+                                if (shizukuStatus.serviceBound) "Active • UID ${shizukuStatus.uid}" else "Inactive",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (shizukuStatus.serviceBound) GhostColors.Primary else GhostColors.TextSecondary
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = if (telemetry.hotspotEnabled) GhostColors.PrimaryContainer else GhostColors.SurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(Icons.Rounded.WifiTethering, contentDescription = null, tint = if (telemetry.hotspotEnabled) GhostColors.Primary else GhostColors.TextPrimary)
+                            Spacer(Modifier.height(8.dp))
+                            Text("Mirror Hotspot", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = GhostColors.TextPrimary)
+                            Text(
+                                if (telemetry.hotspotEnabled) "Active" else "Ready",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (telemetry.hotspotEnabled) GhostColors.Primary else GhostColors.TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Ghost-Touch Guard & 3s Safety Test
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = GhostColors.SurfaceVariant,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Security, contentDescription = null, tint = GhostColors.Secondary)
-                        Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Security, contentDescription = null, tint = GhostColors.Primary)
+                        Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Ghost-Touch Auto-Guard",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = GhostColors.TextPrimary
-                            )
-                            Text(
-                                "Immediately blanks display on ACTION_SCREEN_ON",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = GhostColors.TextSecondary
-                            )
+                            Text("Ghost-Touch Auto-Guard", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = GhostColors.TextPrimary)
+                            Text("Immediately blanks panel on wake", style = MaterialTheme.typography.bodySmall, color = GhostColors.TextSecondary)
                         }
                         Switch(
                             checked = settings.ghostTouchGuardEnabled,
@@ -326,7 +344,6 @@ fun HostDashboardScreen(
                             }
                         )
                     }
-                    Spacer(Modifier.height(12.dp))
                     Button(
                         onClick = {
                             if (testingScreenOff) return@Button
@@ -334,16 +351,12 @@ fun HostDashboardScreen(
                             scope.launch {
                                 val (ok, msg) = app.shizukuManager.testScreenOff3s()
                                 testingScreenOff = false
-                                Toast.makeText(
-                                    context,
-                                    if (ok) msg else "Failed: $msg",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                Toast.makeText(context, if (ok) msg else "Failed: $msg", Toast.LENGTH_LONG).show()
                             }
                         },
                         enabled = shizukuStatus.serviceBound && !testingScreenOff,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Rounded.Timer, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
@@ -352,56 +365,34 @@ fun HostDashboardScreen(
                 }
             }
 
-            // Setup Checklist
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        "Setup Checklist",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = GhostColors.TextPrimary
-                    )
-                    Spacer(Modifier.height(10.dp))
-
-                    ChecklistRow(
-                        title = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            "Nearby Devices Permissions"
-                        } else {
-                            "Bluetooth & Location (API 29)"
-                        },
-                        subtitle = if (hasBtRuntimePerms) "Granted" else "Tap to grant runtime permissions",
-                        ok = hasBtRuntimePerms,
-                        actionLabel = "Grant",
-                        onAction = { permLauncher.launch(PermissionHelper.requiredRuntimePermissions()) }
-                    )
-                    HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.5f))
-
-                    ChecklistRow(
-                        title = "Bluetooth Radio",
-                        subtitle = if (btEnabled) "Enabled" else "Turn on Bluetooth and pair your Samsung",
-                        ok = btEnabled,
-                        actionLabel = "Enable",
-                        onAction = {
+            // Permissions & System Health Card (matches Image 7!)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Permissions & System Health",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = GhostColors.TextPrimary,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = GhostColors.SurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        ChecklistRow("Bluetooth & Location", hasBtRuntimePerms, "Grant") {
+                            permLauncher.launch(PermissionHelper.requiredRuntimePermissions())
+                        }
+                        HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.45f))
+                        ChecklistRow("Bluetooth Radio", btEnabled, "Enable") {
                             runCatching { context.startActivity(PermissionHelper.bluetoothEnableIntent()) }
                         }
-                    )
-                    HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.5f))
-
-                    ChecklistRow(
-                        title = "Shizuku Bound (UID 2000)",
-                        subtitle = when {
-                            shizukuStatus.serviceBound -> "Active (UID ${shizukuStatus.uid})"
-                            !shizukuStatus.binderAlive -> "Start via ADB 5555 below or Shizuku app"
-                            !shizukuStatus.permissionGranted -> "Tap to authorize GhostBridge"
-                            else -> "Tap to bind UserService"
-                        },
-                        ok = shizukuStatus.serviceBound,
-                        actionLabel = if (!shizukuStatus.binderAlive) "Start" else if (!shizukuStatus.permissionGranted) "Allow" else "Bind",
-                        onAction = {
+                        HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.45f))
+                        ChecklistRow(
+                            "Shizuku Bound (UID 2000)",
+                            shizukuStatus.serviceBound,
+                            if (!shizukuStatus.binderAlive) "Start" else if (!shizukuStatus.permissionGranted) "Allow" else "Bind"
+                        ) {
                             if (!shizukuStatus.binderAlive && !restartingShizuku) {
                                 restartingShizuku = true
                                 scope.launch {
@@ -420,116 +411,66 @@ fun HostDashboardScreen(
                                 app.shizukuManager.bindServiceIfNeeded()
                             }
                         }
-                    )
-                    HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.5f))
-
-                    ChecklistRow(
-                        title = "Notification Listener Access",
-                        subtitle = if (notifListenerOk) "Enabled (Music & Alerts ready)" else "Needed to read Now Playing media",
-                        ok = notifListenerOk,
-                        actionLabel = "Open",
-                        onAction = {
+                        HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.45f))
+                        ChecklistRow("Notification Listener", notifListenerOk, "Grant") {
                             runCatching { context.startActivity(PermissionHelper.notificationListenerSettingsIntent()) }
                         }
-                    )
-                    HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.5f))
-
-                    ChecklistRow(
-                        title = "Do Not Disturb Access",
-                        subtitle = if (dndAccessOk) "Enabled (Silent mode toggle ready)" else "Optional for Silent ringer mode",
-                        ok = dndAccessOk,
-                        actionLabel = "Open",
-                        onAction = {
-                            runCatching { context.startActivity(PermissionHelper.dndAccessSettingsIntent()) }
-                        }
-                    )
-                    HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.5f))
-
-                    ChecklistRow(
-                        title = "Ignore Battery Optimizations",
-                        subtitle = if (batteryOptIgnored) "Unrestricted" else "Prevents Android from sleeping Host",
-                        ok = batteryOptIgnored,
-                        actionLabel = "Allow",
-                        onAction = {
-                            runCatching { context.startActivity(PermissionHelper.ignoreBatteryOptimizationIntent(context)) }
-                        }
-                    )
-                    HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.5f))
-
-                    ChecklistRow(
-                        title = "Phone, Contacts & Call Log",
-                        subtitle = if (phonePermsOk) "Granted (Remote Dialer ready)" else "Needed for Contacts, Recent Calls & Call Control",
-                        ok = phonePermsOk,
-                        actionLabel = "Grant",
-                        onAction = { permLauncher.launch(PermissionHelper.requiredPhonePermissions()) }
-                    )
-                    HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.5f))
-
-                    ChecklistRow(
-                        title = "SMS & OTP Capture",
-                        subtitle = if (smsPermsOk) "Granted (Inbox & OTP forwarding ready)" else "Needed to forward & browse SMS messages",
-                        ok = smsPermsOk,
-                        actionLabel = "Grant",
-                        onAction = { permLauncher.launch(PermissionHelper.requiredSmsPermissions()) }
-                    )
-                    HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.5f))
-
-                    ChecklistRow(
-                        title = "Default Phone App (Speakerphone Fix)",
-                        subtitle = if (defaultDialerOk) {
-                            "Enabled — native InCallService Speaker & End active"
-                        } else {
-                            "Set on Redmi Host ONLY for 100% reliable Speakerphone"
-                        },
-                        ok = defaultDialerOk,
-                        actionLabel = "Set",
-                        onAction = {
+                        HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.45f))
+                        ChecklistRow("Telecom InCall Service (Default Phone)", defaultDialerOk, "Set") {
                             runCatching { roleLauncher.launch(PermissionHelper.requestDefaultDialerIntent(context)) }
                         }
-                    )
+                        HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.45f))
+                        ChecklistRow("Phone, Contacts & Call Log", phonePermsOk, "Grant") {
+                            permLauncher.launch(PermissionHelper.requiredPhonePermissions())
+                        }
+                        HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.45f))
+                        ChecklistRow("SMS & OTP Reader", smsPermsOk, "Grant") {
+                            permLauncher.launch(PermissionHelper.requiredSmsPermissions())
+                        }
+                        HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.45f))
+                        ChecklistRow("Do Not Disturb Access", dndAccessOk, "Open") {
+                            runCatching { context.startActivity(PermissionHelper.dndAccessSettingsIntent()) }
+                        }
+                        HorizontalDivider(color = GhostColors.Border.copy(alpha = 0.45f))
+                        ChecklistRow("Battery Unrestricted", batteryOptIgnored, "Grant") {
+                            runCatching { context.startActivity(PermissionHelper.ignoreBatteryOptimizationIntent(context)) }
+                        }
+                    }
                 }
             }
 
             // MIUI Reminders Card
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-                border = BorderStroke(1.dp, GhostColors.Warning.copy(alpha = 0.35f)),
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = GhostColors.SurfaceVariant,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.DeveloperMode, contentDescription = null, tint = GhostColors.Warning)
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            "MIUI Reliability Checklist",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = GhostColors.TextPrimary
-                        )
+                        Text("MIUI Reliability", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = GhostColors.TextPrimary)
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "• Enable Autostart for GhostBridge\n• Set Battery Saver to \"No restrictions\"\n• Keep USB Debugging (Security settings) ON\n• Lock GhostBridge in Recents tray",
+                        "• Enable Autostart • Battery Saver: No restrictions • USB Debugging (Security settings) ON • Lock app in Recents",
                         style = MaterialTheme.typography.bodySmall,
                         color = GhostColors.TextSecondary
                     )
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                runCatching { context.startActivity(PermissionHelper.miuiAutostartIntent(context)) }
-                            },
+                        FilledTonalButton(
+                            onClick = { runCatching { context.startActivity(PermissionHelper.miuiAutostartIntent(context)) } },
+                            shape = RoundedCornerShape(50),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Autostart")
                         }
-                        OutlinedButton(
-                            onClick = {
-                                runCatching { context.startActivity(PermissionHelper.appDetailsIntent(context)) }
-                            },
+                        FilledTonalButton(
+                            onClick = { runCatching { context.startActivity(PermissionHelper.appDetailsIntent(context)) } },
+                            shape = RoundedCornerShape(50),
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("App Info")
@@ -538,75 +479,57 @@ fun HostDashboardScreen(
                 }
             }
 
-            // Live Diagnostic Log
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "Live Service Log",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = GhostColors.TextPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = {
-                                val text = DiagnosticLog.formatAll()
-                                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cb.setPrimaryClip(ClipData.newPlainText("GhostBridge Log", text))
-                                Toast.makeText(context, "Log copied", Toast.LENGTH_SHORT).show()
-                            }
+            // Live Diagnostic Log (matches Image 7!)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Live Diagnostic Log",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = GhostColors.TextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = {
+                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cb.setPrimaryClip(ClipData.newPlainText("GhostBridge Log", DiagnosticLog.formatAll()))
+                        Toast.makeText(context, "Log copied", Toast.LENGTH_SHORT).show()
+                    }) { Text("Copy") }
+                    TextButton(onClick = { DiagnosticLog.clear() }) { Text("Clear") }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(170.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(GhostColors.SurfaceVariant)
+                        .padding(14.dp)
+                ) {
+                    if (logs.isEmpty()) {
+                        Text("No log entries yet.", style = MaterialTheme.typography.bodySmall, color = GhostColors.TextSecondary)
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Log", tint = GhostColors.TextSecondary)
-                        }
-                        IconButton(onClick = { DiagnosticLog.clear() }) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear Log", tint = GhostColors.TextSecondary)
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(180.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(GhostColors.Background)
-                            .padding(10.dp)
-                    ) {
-                        if (logs.isEmpty()) {
-                            Text(
-                                "No log entries yet.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = GhostColors.TextSecondary
-                            )
-                        } else {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                logs.take(60).forEach { entry ->
-                                    Text(
-                                        text = "${timeFmt.format(Date(entry.timestampMs))} [${entry.tag}] ${entry.message}",
-                                        fontFamily = FontFamily.Monospace,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (entry.isError) GhostColors.Danger else GhostColors.TextSecondary
-                                    )
-                                }
+                            logs.take(60).forEach { entry ->
+                                Text(
+                                    text = "[${timeFmt.format(Date(entry.timestampMs))}] ${entry.tag}: ${entry.message}",
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (entry.isError) GhostColors.Danger else GhostColors.TextSecondary
+                                )
                             }
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -614,7 +537,6 @@ fun HostDashboardScreen(
 @Composable
 private fun ChecklistRow(
     title: String,
-    subtitle: String,
     ok: Boolean,
     actionLabel: String,
     onAction: () -> Unit
@@ -622,32 +544,33 @@ private fun ChecklistRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
+            .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.Cancel,
-            contentDescription = null,
-            tint = if (ok) GhostColors.Secondary else GhostColors.Danger,
-            modifier = Modifier.size(22.dp)
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = GhostColors.TextPrimary,
+            modifier = Modifier.weight(1f)
         )
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = GhostColors.TextPrimary
+        if (ok) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = "OK",
+                tint = GhostColors.Secondary,
+                modifier = Modifier.size(22.dp)
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = GhostColors.TextSecondary
-            )
-        }
-        if (!ok) {
-            TextButton(onClick = onAction) {
-                Text(actionLabel, color = GhostColors.Primary)
+        } else {
+            Button(
+                onClick = onAction,
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = GhostColors.Primary,
+                    contentColor = GhostColors.OnPrimary
+                )
+            ) {
+                Text(actionLabel, style = MaterialTheme.typography.labelSmall)
             }
         }
     }

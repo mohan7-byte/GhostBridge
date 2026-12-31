@@ -45,7 +45,13 @@ class MainActivity : ComponentActivity() {
         val app = application as GhostBridgeApp
 
         setContent {
-            GhostBridgeTheme {
+            val settings by app.preferences.settings.collectAsState(
+                initial = com.ghostbridge.app.data.prefs.UserSettings()
+            )
+            GhostBridgeTheme(
+                paletteId = settings.themePalette,
+                darkMode = settings.darkMode
+            ) {
                 GhostBridgeRoot(app = app)
             }
         }

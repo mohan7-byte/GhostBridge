@@ -4,12 +4,11 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +34,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -47,13 +47,11 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.VolumeDown
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -77,9 +75,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ghostbridge.app.data.model.LbPlaylistItem
@@ -90,6 +89,7 @@ import com.ghostbridge.app.data.model.MediaBrowseResultPayload
 import com.ghostbridge.app.data.model.MediaQueuePayload
 import com.ghostbridge.app.data.model.MediaState
 import com.ghostbridge.app.data.model.QuickAppEntry
+import com.ghostbridge.app.ui.components.ExpressivePillSlider
 import com.ghostbridge.app.ui.components.GhostSlider
 import com.ghostbridge.app.ui.theme.GhostColors
 import kotlinx.coroutines.delay
@@ -135,6 +135,7 @@ fun MusicTab(
     onLbPlayPlaylist: (Long, Boolean) -> Unit,
     onLbControl: (String) -> Unit
 ) {
+    val haptics = LocalHapticFeedback.current
     var displayPosMs by remember { mutableLongStateOf(mediaState.positionMs) }
     var isSeeking by remember { mutableStateOf(false) }
     var seekFraction by remember { mutableFloatStateOf(0f) }
@@ -147,7 +148,7 @@ fun MusicTab(
     var songQuery by remember { mutableStateOf("") }
     var selectedPlaylist by remember { mutableStateOf<LbPlaylistItem?>(null) }
     var libraryExpanded by remember(lbSongsTotal) { mutableStateOf(lbSongsTotal > 0) }
-    var queueExpanded by remember { mutableStateOf(false) }
+    var queueExpanded by remember(mediaQueue.items.isNotEmpty()) { mutableStateOf(mediaQueue.items.isNotEmpty()) }
     var searchPlayQuery by remember { mutableStateOf("") }
     var browseStack by remember { mutableStateOf<List<String>>(emptyList()) }
 
@@ -167,7 +168,6 @@ fun MusicTab(
         }
     }
 
-    // Rock-solid monotonic seekbar anchored to Samsung's OWN elapsedRealtime clock (zero clock skew!)
     LaunchedEffect(mediaState.positionMs, mediaState.isPlaying, mediaAnchorElapsedMs, mediaState.durationMs) {
         val dur = mediaState.durationMs.coerceAtLeast(0L)
         if (!isSeeking) {
@@ -199,135 +199,150 @@ fun MusicTab(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Premium Now Playing Card
-        Card(
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-            border = BorderStroke(
-                1.dp,
-                if (mediaState.isPlaying) GhostColors.Primary.copy(alpha = 0.35f) else GhostColors.Border
-            ),
+        // Material 3 Expressive Now Playing Card (matches Image 3!)
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = GhostColors.SurfaceVariant,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                if (mediaState.isPlaying) Color(0xFF0F293B) else GhostColors.Surface,
-                                GhostColors.Surface
-                            )
-                        )
-                    )
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                // Header row: source chip + subtle label
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Source App + Live Playing Dot
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = if (mediaState.isPlaying) GhostColors.Primary.copy(alpha = 0.16f) else GhostColors.SurfaceVariant
+                        color = GhostColors.PrimaryContainer
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (mediaState.isPlaying) GhostColors.Secondary else GhostColors.TextSecondary)
+                            Icon(
+                                Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = GhostColors.Primary,
+                                modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = if (mediaState.hasActiveSession) {
-                                    val src = mediaState.appName.ifBlank { mediaState.packageName }
-                                    "$src • ${if (mediaState.isPlaying) "Playing" else "Paused"}"
+                                    mediaState.appName.ifBlank { mediaState.packageName }
                                 } else {
-                                    "Nothing Playing"
+                                    "Idle"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (mediaState.isPlaying) GhostColors.Primary else GhostColors.TextSecondary
+                                fontWeight = FontWeight.Bold,
+                                color = GhostColors.OnPrimaryContainer
                             )
                         }
                     }
+                    Text(
+                        text = if (mediaState.isPlaying) "Host Media Session" else "Paused",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GhostColors.TextSecondary
+                    )
+                }
 
-                    Spacer(Modifier.height(16.dp))
-
-                    // Album Art Cover (crossfades smoothly when art updates!)
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = GhostColors.SurfaceElevated,
-                        border = BorderStroke(1.dp, GhostColors.Border.copy(alpha = 0.7f)),
-                        shadowElevation = if (mediaState.isPlaying) 10.dp else 2.dp,
-                        modifier = Modifier.size(168.dp)
-                    ) {
-                        Crossfade(targetState = artImage, label = "albumArt") { img ->
-                            if (img != null) {
-                                Image(
-                                    bitmap = img,
-                                    contentDescription = "Album art",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
+                // Large rounded Album Art cover
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = GhostColors.Surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(210.dp)
+                ) {
+                    Crossfade(targetState = artImage, label = "albumArt") { img ->
+                        if (img != null) {
+                            Image(
+                                bitmap = img,
+                                contentDescription = "Album art",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(
+                                                GhostColors.Primary.copy(alpha = 0.72f),
+                                                GhostColors.Secondary.copy(alpha = 0.55f),
+                                                GhostColors.PrimaryContainer
+                                            )
+                                        )
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(
-                                            Brush.linearGradient(
-                                                listOf(Color(0xFF1A2838), Color(0xFF131922))
-                                            )
-                                        ),
+                                        .size(72.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.25f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.MusicNote,
                                         contentDescription = null,
-                                        tint = if (mediaState.isPlaying) GhostColors.Primary else GhostColors.TextSecondary,
-                                        modifier = Modifier.size(56.dp)
+                                        tint = Color.White,
+                                        modifier = Modifier.size(34.dp)
                                     )
                                 }
                             }
                         }
                     }
+                }
 
-                    Spacer(Modifier.height(16.dp))
-
-                    Text(
-                        text = mediaState.title.ifBlank { "Pick a song below" },
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = GhostColors.TextPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
-                    if (mediaState.artist.isNotBlank() || mediaState.album.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
+                // Left-aligned Title/Artist + Favorite Heart
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = listOf(mediaState.artist, mediaState.album)
-                                .filter { it.isNotBlank() }
-                                .joinToString(" • "),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = GhostColors.TextSecondary,
+                            text = mediaState.title.ifBlank { "Pick a song below" },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = GhostColors.TextPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
+                            overflow = TextOverflow.Ellipsis
                         )
+                        if (mediaState.artist.isNotBlank() || mediaState.album.isNotBlank()) {
+                            Text(
+                                text = listOf(mediaState.artist, mediaState.album)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" • "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = GhostColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
+                    if (lbSongsTotal > 0 || lbStatus.hasSong) {
+                        IconButton(onClick = { onLbControl("TOGGLE_FAVORITE") }) {
+                            Icon(
+                                imageVector = if (lbStatus.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = "Favorite",
+                                tint = if (lbStatus.isFavorite) GhostColors.Danger else GhostColors.TextSecondary
+                            )
+                        }
+                    }
+                }
 
-                    Spacer(Modifier.height(14.dp))
-
-                    // Sleek Rounded Seekbar
+                // Seekbar + timestamps
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     GhostSlider(
                         value = effectiveFraction,
                         onValueChange = {
@@ -341,7 +356,8 @@ fun MusicTab(
                             if (durationMs > 0L) onSeek(targetMs)
                         },
                         enabled = mediaState.hasActiveSession && durationMs > 0L,
-                        activeColor = GhostColors.Primary
+                        activeColor = GhostColors.Primary,
+                        trackColor = GhostColors.SurfaceElevated
                     )
                     Row(
                         modifier = Modifier
@@ -352,8 +368,7 @@ fun MusicTab(
                         Text(
                             text = formatMs(if (isSeeking) (seekFraction * durationMs).toLong() else displayPosMs),
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = if (isSeeking) GhostColors.Primary else GhostColors.TextSecondary
+                            color = GhostColors.TextSecondary
                         )
                         Text(
                             text = formatMs(durationMs),
@@ -361,300 +376,258 @@ fun MusicTab(
                             color = GhostColors.TextSecondary
                         )
                     }
+                }
 
-                    Spacer(Modifier.height(10.dp))
-
-                    // Playback Controls
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
+                // Expressive Transport Controls
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { onLbControl("TOGGLE_SHUFFLE") }) {
+                        Icon(
+                            Icons.Rounded.Shuffle,
+                            contentDescription = "Shuffle",
+                            tint = if (lbStatus.shuffle) GhostColors.Primary else GhostColors.TextSecondary
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onMediaAction(MediaAction.PREVIOUS)
+                        },
+                        modifier = Modifier.size(48.dp)
                     ) {
-                        IconButton(onClick = { onLbControl("TOGGLE_SHUFFLE") }) {
-                            Icon(
-                                Icons.Rounded.Shuffle,
-                                contentDescription = "Shuffle",
-                                tint = if (lbStatus.shuffle) GhostColors.Secondary else GhostColors.TextSecondary
-                            )
-                        }
-                        IconButton(onClick = { onMediaAction(MediaAction.PREVIOUS) }, modifier = Modifier.size(50.dp)) {
-                            Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = GhostColors.TextPrimary, modifier = Modifier.size(32.dp))
-                        }
+                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = GhostColors.TextPrimary, modifier = Modifier.size(30.dp))
+                    }
+                    FilledIconButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onMediaAction(MediaAction.PLAY_PAUSE)
+                        },
+                        modifier = Modifier.size(66.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = GhostColors.Primary,
+                            contentColor = GhostColors.OnPrimary
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (mediaState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = "Play/Pause",
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onMediaAction(MediaAction.NEXT)
+                        },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = GhostColors.TextPrimary, modifier = Modifier.size(30.dp))
+                    }
+                    IconButton(onClick = { onLbControl("CYCLE_REPEAT") }) {
+                        Icon(
+                            imageVector = if (lbStatus.repeatMode == "ONE") Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                            contentDescription = "Repeat",
+                            tint = if (lbStatus.repeatMode != "OFF") GhostColors.Primary else GhostColors.TextSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        // Expressive Pill Media Volume
+        val maxVol = mediaState.maxVolume.coerceAtLeast(1)
+        val shownVol = if (isAdjustingVolume) volumeSlider else mediaState.volume.toFloat()
+        val volPct = ((shownVol / maxVol.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+        ExpressivePillSlider(
+            label = "Media Volume",
+            icon = Icons.Rounded.VolumeUp,
+            value = shownVol.coerceIn(0f, maxVol.toFloat()),
+            valueRange = 0f..maxVol.toFloat(),
+            valueLabel = "$volPct%",
+            enabled = isConnected,
+            onValueChange = {
+                isAdjustingVolume = true
+                volumeSlider = it
+            },
+            onValueChangeFinished = {
+                isAdjustingVolume = false
+                onSetVolume(volumeSlider.roundToInt())
+            }
+        )
+
+        // Up Next • Host Queue + Search & Play + Safe Browse (Metrolist untouched functionally!)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp)
+                    .clickable { queueExpanded = !queueExpanded },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Up Next • ${mediaState.appName.ifBlank { "Host Queue" }}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = GhostColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (queueExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = GhostColors.TextSecondary
+                )
+            }
+
+            AnimatedVisibility(visible = queueExpanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = searchPlayQuery,
+                            onValueChange = { searchPlayQuery = it },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            placeholder = { Text("Search & play song...") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.weight(1f)
+                        )
                         FilledIconButton(
-                            onClick = { onMediaAction(MediaAction.PLAY_PAUSE) },
-                            modifier = Modifier.size(64.dp),
+                            onClick = {
+                                if (searchPlayQuery.isNotBlank()) {
+                                    onSearchAndPlay(searchPlayQuery.trim(), mediaState.packageName)
+                                }
+                            },
+                            enabled = isConnected && searchPlayQuery.isNotBlank(),
+                            modifier = Modifier.size(48.dp),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = GhostColors.Primary,
                                 contentColor = GhostColors.OnPrimary
                             )
                         ) {
-                            Icon(
-                                imageVector = if (mediaState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = "Play/Pause",
-                                modifier = Modifier.size(34.dp)
-                            )
-                        }
-                        IconButton(onClick = { onMediaAction(MediaAction.NEXT) }, modifier = Modifier.size(50.dp)) {
-                            Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = GhostColors.TextPrimary, modifier = Modifier.size(32.dp))
-                        }
-                        IconButton(onClick = { onLbControl("CYCLE_REPEAT") }) {
-                            Icon(
-                                imageVector = if (lbStatus.repeatMode == "ONE") Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                                contentDescription = "Repeat",
-                                tint = if (lbStatus.repeatMode != "OFF") GhostColors.Secondary else GhostColors.TextSecondary
-                            )
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Search & Play")
                         }
                     }
 
-                    if (lbSongsTotal > 0 || lbStatus.hasSong) {
-                        IconButton(onClick = { onLbControl("TOGGLE_FAVORITE") }) {
-                            Icon(
-                                imageVector = if (lbStatus.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                contentDescription = "Favorite",
-                                tint = if (lbStatus.isFavorite) GhostColors.Danger else GhostColors.TextSecondary
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Sleek Media Volume Card
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-            border = BorderStroke(1.dp, GhostColors.Border.copy(alpha = 0.5f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                val maxVol = mediaState.maxVolume.coerceAtLeast(1)
-                val shownVol = if (isAdjustingVolume) volumeSlider.roundToInt() else mediaState.volume
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "Redmi Media Volume",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = GhostColors.TextPrimary
-                    )
-                    Text(
-                        "$shownVol / $maxVol",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = GhostColors.Primary
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { onAdjustVolume(-1) }, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Rounded.VolumeDown, contentDescription = "Volume Down", tint = GhostColors.TextPrimary)
-                    }
-                    GhostSlider(
-                        value = (if (isAdjustingVolume) volumeSlider else mediaState.volume.toFloat()).coerceIn(0f, maxVol.toFloat()),
-                        onValueChange = {
-                            isAdjustingVolume = true
-                            volumeSlider = it
-                        },
-                        onValueChangeFinished = {
-                            isAdjustingVolume = false
-                            onSetVolume(volumeSlider.roundToInt())
-                        },
-                        valueRange = 0f..maxVol.toFloat(),
-                        activeColor = GhostColors.Primary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = { onAdjustVolume(1) }, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Rounded.VolumeUp, contentDescription = "Volume Up", tint = GhostColors.TextPrimary)
-                    }
-                }
-            }
-        }
-
-        // Universal Up Next Queue + Search & Play + Safe Browse (Metrolist, Spotify, YT Music, VLC!)
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-            border = BorderStroke(1.dp, GhostColors.Border.copy(alpha = 0.55f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { queueExpanded = !queueExpanded },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = GhostColors.Secondary, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Up Next & Search (${mediaState.appName.ifBlank { "Active Player" }})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = GhostColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (mediaQueue.items.isNotEmpty()) {
-                                "${mediaQueue.items.size} songs in queue • Tap to jump"
-                            } else {
-                                "Search & play or browse Metrolist / player"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = GhostColors.TextSecondary
-                        )
-                    }
-                    Icon(
-                        imageVector = if (queueExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = null,
-                        tint = GhostColors.TextSecondary
-                    )
-                }
-
-                AnimatedVisibility(visible = queueExpanded) {
-                    Column(
-                        modifier = Modifier.padding(top = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = searchPlayQuery,
-                                onValueChange = { searchPlayQuery = it },
-                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                placeholder = { Text("Search & play song...") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            FilledIconButton(
-                                onClick = {
-                                    if (searchPlayQuery.isNotBlank()) {
-                                        onSearchAndPlay(searchPlayQuery.trim(), mediaState.packageName)
-                                    }
-                                },
-                                enabled = isConnected && searchPlayQuery.isNotBlank(),
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = GhostColors.Primary,
-                                    contentColor = GhostColors.OnPrimary
-                                )
-                            ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Search & Play")
-                            }
-                        }
-
-                        if (mediaQueue.items.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text("Queue (Up Next)", style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
-                                mediaQueue.items.take(30).forEach { qi ->
-                                    val isCurrent = qi.queueId == mediaQueue.activeQueueItemId
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (isCurrent) GhostColors.Primary.copy(alpha = 0.16f) else GhostColors.SurfaceVariant,
-                                        border = if (isCurrent) BorderStroke(1.dp, GhostColors.Primary.copy(alpha = 0.5f)) else null,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable(enabled = isConnected) { onSkipToQueueItem(qi.queueId) }
+                    if (mediaQueue.items.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            mediaQueue.items.take(30).forEach { qi ->
+                                val isCurrent = qi.queueId == mediaQueue.activeQueueItemId
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = if (isCurrent) GhostColors.PrimaryContainer else GhostColors.SurfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .clickable(enabled = isConnected) { onSkipToQueueItem(qi.queueId) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                        Box(
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(
+                                                    if (isCurrent) GhostColors.Primary else GhostColors.SurfaceElevated
+                                                ),
+                                            contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
-                                                imageVector = if (isCurrent) Icons.Rounded.MusicNote else Icons.Rounded.PlayArrow,
+                                                imageVector = if (isCurrent) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
                                                 contentDescription = null,
-                                                tint = if (isCurrent) GhostColors.Primary else GhostColors.TextSecondary,
-                                                modifier = Modifier.size(16.dp)
+                                                tint = if (isCurrent) GhostColors.OnPrimary else GhostColors.Primary,
+                                                modifier = Modifier.size(20.dp)
                                             )
-                                            Spacer(Modifier.width(8.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
+                                        }
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = qi.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isCurrent) GhostColors.OnPrimaryContainer else GhostColors.TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (qi.artist.isNotBlank()) {
                                                 Text(
-                                                    text = qi.title,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (isCurrent) GhostColors.Primary else GhostColors.TextPrimary,
+                                                    text = qi.artist,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = GhostColors.TextSecondary,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
-                                                if (qi.artist.isNotBlank()) {
-                                                    Text(
-                                                        text = qi.artist,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = GhostColors.TextSecondary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                         }
+                    }
 
-                        // Optional MediaBrowser probe (for Metrolist / Android Auto-compatible players)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = false,
-                                onClick = {
-                                    browseStack = emptyList()
-                                    onBrowseMedia(mediaState.packageName, "")
-                                },
-                                label = { Text("Browse ${mediaState.appName.ifBlank { "Metrolist" }}") }
-                            )
-                            if (browseStack.isNotEmpty()) {
-                                TextButton(onClick = {
-                                    val prev = browseStack.dropLast(1)
-                                    browseStack = prev
-                                    onBrowseMedia(mediaState.packageName, prev.lastOrNull().orEmpty())
-                                }) {
-                                    Text("← Back")
-                                }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                browseStack = emptyList()
+                                onBrowseMedia(mediaState.packageName, "")
+                            },
+                            shape = RoundedCornerShape(50),
+                            label = { Text("Browse ${mediaState.appName.ifBlank { "Metrolist" }}") }
+                        )
+                        if (browseStack.isNotEmpty()) {
+                            TextButton(onClick = {
+                                val prev = browseStack.dropLast(1)
+                                browseStack = prev
+                                onBrowseMedia(mediaState.packageName, prev.lastOrNull().orEmpty())
+                            }) {
+                                Text("← Back")
                             }
                         }
-                        mediaBrowseResult?.let { br ->
-                            if (!br.available && br.message.isNotBlank()) {
-                                Text(br.message, style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
-                            } else if (br.items.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    br.items.take(25).forEach { bi ->
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = GhostColors.SurfaceVariant,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable(enabled = isConnected) {
-                                                    if (bi.browsable) {
-                                                        browseStack = browseStack + bi.mediaId
-                                                        onBrowseMedia(br.packageName, bi.mediaId)
-                                                    } else if (bi.playable) {
-                                                        onPlayMediaId(br.packageName, bi.mediaId)
-                                                    }
+                    }
+
+                    mediaBrowseResult?.let { br ->
+                        if (!br.available && br.message.isNotBlank()) {
+                            Text(br.message, style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
+                        } else if (br.items.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                br.items.take(25).forEach { bi ->
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = GhostColors.SurfaceVariant,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable(enabled = isConnected) {
+                                                if (bi.browsable) {
+                                                    browseStack = browseStack + bi.mediaId
+                                                    onBrowseMedia(br.packageName, bi.mediaId)
+                                                } else if (bi.playable) {
+                                                    onPlayMediaId(br.packageName, bi.mediaId)
                                                 }
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (bi.browsable) Icons.Rounded.Folder else Icons.Rounded.PlayArrow,
-                                                    contentDescription = null,
-                                                    tint = if (bi.browsable) GhostColors.Primary else GhostColors.Secondary,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(Modifier.width(8.dp))
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(bi.title, style = MaterialTheme.typography.bodySmall, color = GhostColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    if (bi.subtitle.isNotBlank()) {
-                                                        Text(bi.subtitle, style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    }
+                                            Icon(
+                                                imageVector = if (bi.browsable) Icons.Rounded.Folder else Icons.Rounded.PlayArrow,
+                                                contentDescription = null,
+                                                tint = if (bi.browsable) GhostColors.Primary else GhostColors.Secondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(bi.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = GhostColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                if (bi.subtitle.isNotBlank()) {
+                                                    Text(bi.subtitle, style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
                                             }
                                         }
@@ -667,14 +640,10 @@ fun MusicTab(
             }
         }
 
-        // Collapsible LiteBeat Library Card (compact when not installed!)
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-            border = BorderStroke(
-                1.dp,
-                if (lbSongsTotal > 0) GhostColors.Primary.copy(alpha = 0.35f) else GhostColors.Border.copy(alpha = 0.5f)
-            ),
+        // Collapsible LiteBeat Library Card
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = GhostColors.SurfaceVariant,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -689,7 +658,7 @@ fun MusicTab(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("LiteBeat Library", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = GhostColors.TextPrimary)
                         Text(
-                            if (lbSongsTotal > 0) "$lbSongsTotal songs • Screen-Off ready" else "Tap to expand or install LiteBeat (for-redmi)",
+                            if (lbSongsTotal > 0) "$lbSongsTotal songs • Screen-Off ready" else "Tap to expand or install LiteBeat",
                             style = MaterialTheme.typography.labelSmall,
                             color = GhostColors.TextSecondary
                         )
@@ -699,7 +668,7 @@ fun MusicTab(
                             if (libTab == LibraryTab.SONGS) onLbLoadSongs(songQuery) else onLbLoadPlaylists()
                         },
                         enabled = isConnected,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Library", tint = GhostColors.Primary, modifier = Modifier.size(18.dp))
                     }
@@ -723,20 +692,20 @@ fun MusicTab(
                                         selectedPlaylist = null
                                         libTab = tab
                                     },
-                                    label = { Text(tab.label) }
+                                    shape = RoundedCornerShape(50),
+                                    label = { Text(tab.label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = GhostColors.PrimaryContainer,
+                                        selectedLabelColor = GhostColors.OnPrimaryContainer
+                                    )
                                 )
                             }
                             Spacer(Modifier.weight(1f))
                             FilterChip(
                                 selected = false,
                                 onClick = { onLbPlayPlaylist(0L, true) },
-                                label = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(14.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Shuffle")
-                                    }
-                                }
+                                shape = RoundedCornerShape(50),
+                                label = { Text("Shuffle") }
                             )
                         }
 
@@ -747,14 +716,14 @@ fun MusicTab(
                                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                                 placeholder = { Text("Search song / artist...") },
                                 singleLine = true,
+                                shape = RoundedCornerShape(50),
                                 modifier = Modifier.fillMaxWidth()
                             )
                             if (lbSongs.isEmpty()) {
                                 Text(
-                                    if (!isConnected) "Connect to Redmi Host to browse LiteBeat songs." else "No songs returned yet. Tap Refresh after installing LiteBeat (for-redmi).",
+                                    if (!isConnected) "Connect to Redmi Host to browse LiteBeat songs." else "No songs returned yet.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = GhostColors.TextSecondary,
-                                    modifier = Modifier.padding(vertical = 6.dp)
+                                    color = GhostColors.TextSecondary
                                 )
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -772,11 +741,11 @@ fun MusicTab(
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         lbPlaylists.forEach { pl ->
                                             Surface(
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = GhostColors.SurfaceVariant,
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = GhostColors.Surface,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clip(RoundedCornerShape(16.dp))
                                                     .clickable {
                                                         selectedPlaylist = pl
                                                         onLbLoadPlaylistSongs(pl.id)
@@ -796,9 +765,6 @@ fun MusicTab(
                                                     }
                                                     IconButton(onClick = { onLbPlayPlaylist(pl.id, false) }) {
                                                         Icon(Icons.Rounded.PlayArrow, contentDescription = "Play Playlist", tint = GhostColors.Secondary)
-                                                    }
-                                                    IconButton(onClick = { onLbPlayPlaylist(pl.id, true) }) {
-                                                        Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle Playlist", tint = GhostColors.Primary)
                                                     }
                                                 }
                                             }
@@ -825,11 +791,10 @@ fun MusicTab(
             }
         }
 
-        // Quick App Launch Chips (fixed spacing so subtitle never collides with Auto-Play!)
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-            border = BorderStroke(1.dp, GhostColors.Border.copy(alpha = 0.5f)),
+        // Quick Launch on Redmi
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = GhostColors.SurfaceVariant,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -838,16 +803,10 @@ fun MusicTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Quick Launch on Redmi", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = GhostColors.TextPrimary)
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "Tap to open • Long-press to remove",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = GhostColors.TextSecondary,
-                            maxLines = 2
-                        )
+                        Text("Quick Launch", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = GhostColors.TextPrimary)
+                        Text("Tap to open • Long-press to remove", style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
                     }
-                    Spacer(Modifier.width(14.dp))
+                    Spacer(Modifier.width(12.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Auto-Play", style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
                         Spacer(Modifier.width(6.dp))
@@ -860,18 +819,17 @@ fun MusicTab(
                 ) {
                     quickApps.forEach { appEntry ->
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = GhostColors.SurfaceVariant,
-                            border = BorderStroke(1.dp, GhostColors.Border),
+                            shape = RoundedCornerShape(50),
+                            color = GhostColors.Surface,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(50))
                                 .combinedClickable(
                                     onClick = { onLaunchApp(appEntry.packageName) },
                                     onLongClick = { onRemoveQuickApp(appEntry.packageName) }
                                 )
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.Rounded.Apps, contentDescription = null, tint = GhostColors.Primary, modifier = Modifier.size(16.dp))
@@ -882,27 +840,26 @@ fun MusicTab(
                     }
 
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = GhostColors.Primary.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, GhostColors.Primary.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(50),
+                        color = GhostColors.PrimaryContainer,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(50))
                             .combinedClickable(onClick = { showAddAppDialog = true })
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Add App", tint = GhostColors.Primary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Add, contentDescription = "Add App", tint = GhostColors.OnPrimaryContainer, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Add", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = GhostColors.Primary)
+                            Text("Add", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = GhostColors.OnPrimaryContainer)
                         }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
     }
 
     if (showAddAppDialog) {
@@ -922,11 +879,11 @@ private fun LbSongRow(
     onClick: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = GhostColors.SurfaceVariant,
+        shape = RoundedCornerShape(16.dp),
+        color = GhostColors.Surface,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -935,7 +892,7 @@ private fun LbSongRow(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = GhostColors.Secondary, modifier = Modifier.size(20.dp))
+            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = GhostColors.Primary, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(song.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = GhostColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)

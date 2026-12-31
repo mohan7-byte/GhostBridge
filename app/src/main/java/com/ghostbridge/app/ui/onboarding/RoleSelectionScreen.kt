@@ -1,6 +1,5 @@
 package com.ghostbridge.app.ui.onboarding
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,12 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.PhonelinkLock
 import androidx.compose.material.icons.rounded.Smartphone
@@ -36,6 +35,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.ghostbridge.app.data.model.DeviceRole
+import com.ghostbridge.app.ui.components.GhostBrandLogo
 import com.ghostbridge.app.ui.theme.GhostColors
 
 @Composable
@@ -55,20 +55,15 @@ fun RoleSelectionScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(64.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(GhostColors.Primary.copy(alpha = 0.14f)),
+                    .size(68.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(GhostColors.PrimaryContainer),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.BluetoothConnected,
-                    contentDescription = null,
-                    tint = GhostColors.Primary,
-                    modifier = Modifier.size(34.dp)
-                )
+                GhostBrandLogo(color = GhostColors.Primary, size = 38.dp)
             }
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(22.dp))
 
             Text(
                 text = "GhostBridge",
@@ -78,7 +73,7 @@ fun RoleSelectionScreen(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Choose how this phone will be used. You can switch roles anytime from the top bar.",
+                text = "Choose how this phone will operate. You can switch roles anytime from Settings.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = GhostColors.TextSecondary
             )
@@ -87,25 +82,27 @@ fun RoleSelectionScreen(
 
             RoleCard(
                 title = "Host Mode (Redmi)",
-                subtitle = "Broken-screen device with Shizuku enabled. Runs headless Bluetooth server, Ghost-Touch Guard, telemetry & media control.",
+                subtitle = "Headless Bluetooth server with Shizuku screen-off guard, media, calling, SMS/OTP & mirroring.",
                 badge = "Android 10 + Shizuku",
+                containerColor = GhostColors.SurfaceVariant,
                 accent = GhostColors.Secondary,
                 icon = Icons.Rounded.PhonelinkLock,
                 onClick = { onSelectRole(DeviceRole.HOST) }
             )
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
             RoleCard(
                 title = "Controller Mode (Samsung)",
-                subtitle = "Your primary phone. Controls music, quick toggles, screen-off guard, battery alerts, and (coming next) calls, OTP & mirroring.",
+                subtitle = "Your primary companion. Controls calls, music, quick toggles, OTPs, BT Peek & Screen Mirror.",
                 badge = "Primary Phone",
+                containerColor = GhostColors.PrimaryContainer,
                 accent = GhostColors.Primary,
                 icon = Icons.Rounded.Smartphone,
                 onClick = { onSelectRole(DeviceRole.CONTROLLER) }
             )
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(26.dp))
 
             Text(
                 text = "Tip: Pair both phones in Android Bluetooth settings once before connecting.",
@@ -121,15 +118,15 @@ private fun RoleCard(
     title: String,
     subtitle: String,
     badge: String,
+    containerColor: Color,
     accent: Color,
     icon: ImageVector,
     onClick: () -> Unit
 ) {
     Card(
         onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(26.dp),
+        colors = CardDefaults.cardColors(containerColor = containerColor),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -140,9 +137,9 @@ private fun RoleCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(54.dp)
                     .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.14f)),
+                    .background(GhostColors.Surface),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -152,13 +149,13 @@ private fun RoleCard(
                     modifier = Modifier.size(26.dp)
                 )
             }
-            Spacer(Modifier.size(16.dp))
+            Spacer(Modifier.width(16.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = badge.uppercase(),
                     style = MaterialTheme.typography.labelSmall,
                     color = accent,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -167,7 +164,7 @@ private fun RoleCard(
                     fontWeight = FontWeight.Bold,
                     color = GhostColors.TextPrimary
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(5.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,

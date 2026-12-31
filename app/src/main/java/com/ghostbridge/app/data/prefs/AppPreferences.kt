@@ -45,6 +45,8 @@ data class UserSettings(
     val hostPhoneNumber: String = "",
     val controllerPhoneNumber: String = "",
     val bridgeCarrier: String = "JIO", // "JIO" or "GSM" (Airtel/Vi/BSNL)
+    val themePalette: String = "INDIGO", // "INDIGO", "BLUE", "SAGE", "TERRACOTTA"
+    val darkMode: Boolean = false,
     val quickApps: List<QuickAppEntry> = defaultQuickApps
 ) {
     companion object {
@@ -86,6 +88,8 @@ class AppPreferences(private val context: Context) {
         val HOST_PHONE_NUMBER = stringPreferencesKey("host_phone_number")
         val CONTROLLER_PHONE_NUMBER = stringPreferencesKey("controller_phone_number")
         val BRIDGE_CARRIER = stringPreferencesKey("bridge_carrier")
+        val THEME_PALETTE = stringPreferencesKey("theme_palette")
+        val DARK_MODE = booleanPreferencesKey("dark_mode")
         val QUICK_APPS = stringPreferencesKey("quick_apps_json")
     }
 
@@ -134,6 +138,8 @@ class AppPreferences(private val context: Context) {
             hostPhoneNumber = prefs[Keys.HOST_PHONE_NUMBER].orEmpty(),
             controllerPhoneNumber = prefs[Keys.CONTROLLER_PHONE_NUMBER].orEmpty(),
             bridgeCarrier = prefs[Keys.BRIDGE_CARRIER] ?: "JIO",
+            themePalette = prefs[Keys.THEME_PALETTE] ?: "INDIGO",
+            darkMode = prefs[Keys.DARK_MODE] ?: false,
             quickApps = quickApps
         )
     }
@@ -226,6 +232,14 @@ class AppPreferences(private val context: Context) {
             it[Keys.CONTROLLER_PHONE_NUMBER] = controllerNumber.trim()
             it[Keys.BRIDGE_CARRIER] = if (carrier == "GSM") "GSM" else "JIO"
         }
+    }
+
+    suspend fun setThemePalette(paletteId: String) {
+        context.dataStore.edit { it[Keys.THEME_PALETTE] = paletteId }
+    }
+
+    suspend fun setDarkMode(dark: Boolean) {
+        context.dataStore.edit { it[Keys.DARK_MODE] = dark }
     }
 
     suspend fun addQuickApp(entry: QuickAppEntry, currentList: List<QuickAppEntry>) {

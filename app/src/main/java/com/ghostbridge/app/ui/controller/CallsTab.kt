@@ -1,6 +1,5 @@
 package com.ghostbridge.app.ui.controller
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,25 +28,17 @@ import androidx.compose.material.icons.rounded.CallMissed
 import androidx.compose.material.icons.rounded.CallReceived
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.Dialpad
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -63,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -86,9 +78,9 @@ import java.util.Date
 import java.util.Locale
 
 private enum class CallsSubTab(val label: String) {
-    DIALPAD("Dialpad"),
+    RECENT("Recent Calls"),
     CONTACTS("Contacts"),
-    RECENT("Recent")
+    DIALPAD("Keypad")
 }
 
 @Composable
@@ -104,7 +96,7 @@ fun CallsTab(
     onLoadCallLog: () -> Unit,
     onDial: (String) -> Unit
 ) {
-    var subTab by rememberSaveable { mutableStateOf(CallsSubTab.DIALPAD) }
+    var subTab by rememberSaveable { mutableStateOf(CallsSubTab.RECENT) }
     var dialNumber by rememberSaveable { mutableStateOf("") }
     var contactQuery by rememberSaveable { mutableStateOf("") }
 
@@ -127,67 +119,70 @@ fun CallsTab(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Audio Bridge Pill & Live Conference State Banner
+        // Header Row (matches Image 4 & 5!)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            Text(
+                text = "Calls",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = GhostColors.TextPrimary,
+                modifier = Modifier.weight(1f)
+            )
             Surface(
                 onClick = onOpenBridgeSettings,
                 shape = RoundedCornerShape(50),
-                color = if (bridgeEnabled) GhostColors.Secondary.copy(alpha = 0.16f) else GhostColors.SurfaceVariant,
-                border = BorderStroke(
-                    1.dp,
-                    if (bridgeEnabled) GhostColors.Secondary.copy(alpha = 0.5f) else GhostColors.Border.copy(alpha = 0.6f)
-                )
+                color = if (bridgeEnabled) GhostColors.PrimaryContainer else GhostColors.SurfaceVariant
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
-                        Icons.Rounded.PhoneInTalk,
+                        Icons.Rounded.Tune,
                         contentDescription = null,
-                        tint = if (bridgeEnabled) GhostColors.Secondary else GhostColors.TextSecondary,
-                        modifier = Modifier.size(14.dp)
+                        tint = if (bridgeEnabled) GhostColors.Primary else GhostColors.TextPrimary,
+                        modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = if (bridgeEnabled) "Samsung Audio Bridge ON" else "Direct Redmi Call",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = if (bridgeEnabled) "Bridge ON" else "Bridge Settings",
+                        style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (bridgeEnabled) GhostColors.Secondary else GhostColors.TextSecondary
+                        color = if (bridgeEnabled) GhostColors.OnPrimaryContainer else GhostColors.TextPrimary
                     )
                 }
             }
-            Spacer(Modifier.weight(1f))
-            IconButton(onClick = onOpenBridgeSettings, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.Tune, contentDescription = "Bridge Settings", tint = GhostColors.Primary, modifier = Modifier.size(18.dp))
-            }
         }
 
+        // Live Conference Bridge Status Banner
         if (bridgeState.state != BridgeCallState.IDLE) {
             val isError = bridgeState.state == BridgeCallState.FAILED
             val isLive = bridgeState.state == BridgeCallState.BRIDGED
-            val bannerColor = when {
+            val bg = when {
+                isError -> GhostColors.Danger.copy(alpha = 0.16f)
+                isLive -> GhostColors.SecondaryContainer
+                else -> GhostColors.PrimaryContainer
+            }
+            val fg = when {
                 isError -> GhostColors.Danger
                 isLive -> GhostColors.Secondary
                 else -> GhostColors.Primary
             }
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = bannerColor.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(20.dp),
+                color = bg,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -201,9 +196,9 @@ fun CallsTab(
                                 BridgeCallState.FAILED -> "Bridge Failed"
                                 BridgeCallState.IDLE -> ""
                             },
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            color = bannerColor
+                            color = fg
                         )
                         if (bridgeState.message.isNotBlank()) {
                             Text(bridgeState.message, style = MaterialTheme.typography.labelSmall, color = GhostColors.TextSecondary)
@@ -211,8 +206,8 @@ fun CallsTab(
                     }
                     Button(
                         onClick = onHangupBridge,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = GhostColors.Danger, contentColor = GhostColors.TextPrimary)
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.buttonColors(containerColor = GhostColors.Danger, contentColor = Color.White)
                     ) {
                         Text("Hangup", style = MaterialTheme.typography.labelSmall)
                     }
@@ -220,37 +215,40 @@ fun CallsTab(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Expressive Segmented Pill Container
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = GhostColors.SurfaceVariant,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            CallsSubTab.entries.forEach { tab ->
-                FilterChip(
-                    selected = subTab == tab,
-                    onClick = { subTab = tab },
-                    label = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = when (tab) {
-                                    CallsSubTab.DIALPAD -> Icons.Rounded.Dialpad
-                                    CallsSubTab.CONTACTS -> Icons.Rounded.Person
-                                    CallsSubTab.RECENT -> Icons.Rounded.History
-                                },
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(tab.label)
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
+            Row(modifier = Modifier.padding(4.dp)) {
+                CallsSubTab.entries.forEach { tab ->
+                    val selected = subTab == tab
+                    Surface(
+                        onClick = { subTab = tab },
+                        shape = RoundedCornerShape(50),
+                        color = if (selected) GhostColors.PrimaryContainer else Color.Transparent,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) GhostColors.OnPrimaryContainer else GhostColors.TextSecondary,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp)
+                        )
+                    }
+                }
             }
         }
 
         when (subTab) {
             CallsSubTab.DIALPAD -> DialpadView(
                 number = dialNumber,
+                bridgeEnabled = bridgeEnabled,
                 enabled = isConnected,
                 onAppend = { dialNumber += it },
                 onBackspace = { if (dialNumber.isNotEmpty()) dialNumber = dialNumber.dropLast(1) },
@@ -283,6 +281,7 @@ fun CallsTab(
 @Composable
 private fun DialpadView(
     number: String,
+    bridgeEnabled: Boolean,
     enabled: Boolean,
     onAppend: (String) -> Unit,
     onBackspace: () -> Unit,
@@ -303,58 +302,75 @@ private fun DialpadView(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = GhostColors.Surface),
-            border = BorderStroke(1.dp, GhostColors.Border.copy(alpha = 0.5f)),
-            modifier = Modifier.fillMaxWidth()
+        // Minimal clean number display + backspace / paste
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 18.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = number.ifEmpty { "Enter number" },
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = if (number.isEmpty()) GhostColors.TextSecondary else GhostColors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                    textAlign = TextAlign.Center
-                )
-                if (number.isNotEmpty()) {
-                    IconButton(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onBackspace()
-                        }
-                    ) {
-                        Icon(
-                            Icons.Rounded.Backspace,
-                            contentDescription = "Backspace",
-                            tint = GhostColors.TextSecondary
-                        )
+            IconButton(
+                onClick = {
+                    val clip = clipboard.getText()?.text.orEmpty()
+                    val cleaned = clip.filter { it.isDigit() || it in "+*#" }
+                    if (cleaned.isNotEmpty()) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAppend(cleaned)
                     }
                 }
+            ) {
+                Icon(
+                    Icons.Rounded.ContentPaste,
+                    contentDescription = "Paste number",
+                    tint = GhostColors.TextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Text(
+                text = number.ifEmpty { "Enter number" },
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = if (number.isEmpty()) FontWeight.Normal else FontWeight.SemiBold,
+                color = if (number.isEmpty()) GhostColors.TextSecondary else GhostColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onBackspace()
+                },
+                enabled = number.isNotEmpty(),
+                modifier = Modifier.clip(CircleShape)
+            ) {
+                Icon(
+                    Icons.Rounded.Backspace,
+                    contentDescription = "Backspace",
+                    tint = if (number.isNotEmpty()) GhostColors.TextPrimary else Color.Transparent,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Expressive Oval / Capsule Keypad Pills (matches Image 4!)
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             rows.forEach { row ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     row.forEach { (digit, sub) ->
                         Surface(
-                            shape = CircleShape,
-                            color = GhostColors.Surface,
-                            border = BorderStroke(1.dp, GhostColors.Border.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(50),
+                            color = GhostColors.SurfaceVariant,
                             modifier = Modifier
-                                .size(72.dp)
-                                .clip(CircleShape)
+                                .weight(1f)
+                                .height(60.dp)
+                                .clip(RoundedCornerShape(50))
                                 .combinedClickable(
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -375,7 +391,7 @@ private fun DialpadView(
                             ) {
                                 Text(
                                     text = digit,
-                                    fontSize = 24.sp,
+                                    fontSize = 23.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = GhostColors.TextPrimary
                                 )
@@ -383,7 +399,8 @@ private fun DialpadView(
                                     Text(
                                         text = sub,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = GhostColors.TextSecondary
+                                        color = GhostColors.TextSecondary,
+                                        fontSize = 9.sp
                                     )
                                 }
                             }
@@ -393,59 +410,42 @@ private fun DialpadView(
             }
         }
 
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
 
+        // Large Pill Call CTA + subtle Clear button
         Row(
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                onClick = {
-                    val clip = clipboard.getText()?.text.orEmpty()
-                    val cleaned = clip.filter { it.isDigit() || it in "+*#" }
-                    if (cleaned.isNotEmpty()) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onAppend(cleaned)
-                    }
-                },
-                shape = CircleShape,
-                color = GhostColors.SurfaceVariant,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Rounded.ContentPaste,
-                        contentDescription = "Paste number",
-                        tint = GhostColors.TextPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            FilledIconButton(
+            Button(
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     onDial()
                 },
                 enabled = enabled && number.isNotBlank(),
-                modifier = Modifier.size(68.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = GhostColors.Secondary,
-                    contentColor = GhostColors.OnSecondary
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = GhostColors.Primary,
+                    contentColor = GhostColors.OnPrimary
+                ),
+                modifier = Modifier.height(54.dp)
+            ) {
+                Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (bridgeEnabled) "Bridge Call" else "Call Redmi",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(end = 6.dp)
                 )
-            ) {
-                Icon(Icons.Rounded.Call, contentDescription = "Call on Redmi", modifier = Modifier.size(30.dp))
             }
-            Surface(
-                onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClear()
-                },
-                shape = CircleShape,
-                color = GhostColors.SurfaceVariant,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text("C", style = MaterialTheme.typography.labelLarge, color = GhostColors.TextSecondary)
+            if (number.isNotEmpty()) {
+                FilledTonalButton(
+                    onClick = onClear,
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.height(54.dp)
+                ) {
+                    Text("Clear")
                 }
             }
         }
@@ -472,6 +472,7 @@ private fun ContactsView(
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 placeholder = { Text("Search Redmi contacts...") },
                 singleLine = true,
+                shape = RoundedCornerShape(50),
                 modifier = Modifier.weight(1f)
             )
             IconButton(onClick = onRefresh, enabled = isConnected) {
@@ -482,11 +483,7 @@ private fun ContactsView(
         if (contacts.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    text = if (!isConnected) {
-                        "Connect to Redmi Host to browse contacts"
-                    } else {
-                        "No contacts returned (check Contacts permission on Host)"
-                    },
+                    text = if (!isConnected) "Connect to Redmi Host to browse contacts" else "No contacts returned",
                     style = MaterialTheme.typography.bodySmall,
                     color = GhostColors.TextSecondary,
                     textAlign = TextAlign.Center
@@ -495,12 +492,13 @@ private fun ContactsView(
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(contacts, key = { "${it.name}:${it.number}" }) { contact ->
-                    Card(
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = GhostColors.SurfaceVariant,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = isConnected) { onCall(contact.number) },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = GhostColors.Surface)
+                            .clip(RoundedCornerShape(22.dp))
+                            .clickable(enabled = isConnected) { onCall(contact.number) }
                     ) {
                         Row(
                             modifier = Modifier
@@ -510,15 +508,15 @@ private fun ContactsView(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .size(44.dp)
                                     .clip(CircleShape)
-                                    .background(GhostColors.Primary.copy(alpha = 0.14f)),
+                                    .background(GhostColors.Primary),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = contact.name.firstOrNull()?.uppercase() ?: "#",
                                     fontWeight = FontWeight.Bold,
-                                    color = GhostColors.Primary
+                                    color = GhostColors.OnPrimary
                                 )
                             }
                             Spacer(Modifier.width(12.dp))
@@ -537,8 +535,15 @@ private fun ContactsView(
                                     color = GhostColors.TextSecondary
                                 )
                             }
-                            IconButton(onClick = { onCall(contact.number) }, enabled = isConnected) {
-                                Icon(Icons.Rounded.Call, contentDescription = "Call", tint = GhostColors.Secondary)
+                            Surface(
+                                onClick = { if (isConnected) onCall(contact.number) },
+                                shape = CircleShape,
+                                color = GhostColors.Surface,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Call, contentDescription = "Call", tint = GhostColors.Primary, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
@@ -557,77 +562,95 @@ private fun RecentCallsView(
 ) {
     val timeFmt = remember { SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "Recent Calls on Redmi",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = GhostColors.TextPrimary,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = onRefresh, enabled = isConnected) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = GhostColors.Primary)
-            }
-        }
-
-        if (entries.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    if (entries.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = if (!isConnected) {
-                        "Connect to Redmi Host to view call log"
-                    } else {
-                        "No recent calls found (check Call Log permission on Host)"
-                    },
+                    text = if (!isConnected) "Connect to Redmi Host to view call log" else "No recent calls found",
                     style = MaterialTheme.typography.bodySmall,
                     color = GhostColors.TextSecondary,
                     textAlign = TextAlign.Center
                 )
-            }
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(entries, key = { "${it.number}:${it.timestampMs}" }) { item ->
-                    val (icon, tint) = when (item.type) {
-                        CallLogType.OUTGOING -> Icons.Rounded.CallMade to GhostColors.Primary
-                        CallLogType.MISSED,
-                        CallLogType.REJECTED -> Icons.Rounded.CallMissed to GhostColors.Danger
-                        CallLogType.INCOMING -> Icons.Rounded.CallReceived to GhostColors.Secondary
+                if (isConnected) {
+                    FilledTonalButton(onClick = onRefresh, shape = RoundedCornerShape(50)) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Load Calls")
                     }
-                    Card(
+                }
+            }
+        }
+    } else {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            items(entries, key = { "${it.number}:${it.timestampMs}" }) { item ->
+                val (icon, tint, typeLabel) = when (item.type) {
+                    CallLogType.OUTGOING -> Triple(Icons.Rounded.CallMade, GhostColors.Primary, "Outgoing")
+                    CallLogType.MISSED -> Triple(Icons.Rounded.CallMissed, GhostColors.Danger, "Missed")
+                    CallLogType.REJECTED -> Triple(Icons.Rounded.CallMissed, GhostColors.Danger, "Rejected")
+                    CallLogType.INCOMING -> Triple(Icons.Rounded.CallReceived, GhostColors.Secondary, "Incoming")
+                }
+                val displayName = item.name.ifBlank { item.number }
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = GhostColors.SurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable(enabled = isConnected) { onCall(item.number) }
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = isConnected) { onCall(item.number) },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = GhostColors.Surface)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(GhostColors.Primary),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.name.ifBlank { item.number },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = GhostColors.TextPrimary
-                                )
+                            Text(
+                                text = displayName.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "#",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = GhostColors.OnPrimary
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = displayName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = GhostColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
                                 val ts = if (item.timestampMs > 0L) timeFmt.format(Date(item.timestampMs)) else ""
-                                val dur = if (item.durationSec > 0L) " • ${item.durationSec}s" else ""
                                 Text(
-                                    text = "${item.number} • $ts$dur",
+                                    text = "$typeLabel • $ts",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = GhostColors.TextSecondary
+                                    color = GhostColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            IconButton(onClick = { onCall(item.number) }, enabled = isConnected) {
-                                Icon(Icons.Rounded.Call, contentDescription = "Call", tint = GhostColors.Secondary)
+                        }
+                        Surface(
+                            onClick = { if (isConnected) onCall(item.number) },
+                            shape = CircleShape,
+                            color = GhostColors.Surface,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Call, contentDescription = "Call", tint = GhostColors.Primary, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -662,10 +685,9 @@ fun ActiveCallOverlay(
         else -> GhostColors.Primary
     }
 
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = GhostColors.SurfaceElevated),
-        border = BorderStroke(1.5.dp, statusColor.copy(alpha = 0.7f)),
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = GhostColors.PrimaryContainer,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -674,9 +696,9 @@ fun ActiveCallOverlay(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(42.dp)
                         .clip(CircleShape)
-                        .background(statusColor.copy(alpha = 0.18f)),
+                        .background(statusColor.copy(alpha = 0.2f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Rounded.Call, contentDescription = null, tint = statusColor)
@@ -687,7 +709,7 @@ fun ActiveCallOverlay(
                         text = callState.contactName.ifBlank { callState.number.ifBlank { "Unknown Caller" } },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = GhostColors.TextPrimary,
+                        color = GhostColors.OnPrimaryContainer,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -701,7 +723,7 @@ fun ActiveCallOverlay(
                         }
                         CallStatus.IDLE -> ""
                     }
-                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = statusColor)
+                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = GhostColors.Primary)
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(
@@ -721,6 +743,7 @@ fun ActiveCallOverlay(
                     if (bridgeModeEnabled) {
                         Button(
                             onClick = onBridgeAccept,
+                            shape = RoundedCornerShape(50),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = GhostColors.Secondary,
                                 contentColor = GhostColors.OnSecondary
@@ -729,12 +752,9 @@ fun ActiveCallOverlay(
                         ) {
                             Text("Answer Here", style = MaterialTheme.typography.labelSmall)
                         }
-                        Button(
+                        FilledTonalButton(
                             onClick = { onAction(CallActionType.ACCEPT) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = GhostColors.Surface,
-                                contentColor = GhostColors.Primary
-                            ),
+                            shape = RoundedCornerShape(50),
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Redmi Spkr", style = MaterialTheme.typography.labelSmall)
@@ -742,6 +762,7 @@ fun ActiveCallOverlay(
                     } else {
                         Button(
                             onClick = { onAction(CallActionType.ACCEPT) },
+                            shape = RoundedCornerShape(50),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = GhostColors.Secondary,
                                 contentColor = GhostColors.OnSecondary
@@ -756,9 +777,10 @@ fun ActiveCallOverlay(
                 } else {
                     Button(
                         onClick = { onAction(CallActionType.TOGGLE_MUTE) },
+                        shape = RoundedCornerShape(50),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (callState.isMuted) GhostColors.Warning else GhostColors.Surface,
-                            contentColor = if (callState.isMuted) GhostColors.Background else GhostColors.TextPrimary
+                            contentColor = if (callState.isMuted) Color.Black else GhostColors.TextPrimary
                         ),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -772,6 +794,7 @@ fun ActiveCallOverlay(
                     }
                     Button(
                         onClick = { onAction(CallActionType.TOGGLE_SPEAKER) },
+                        shape = RoundedCornerShape(50),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (callState.isSpeakerOn) GhostColors.Primary else GhostColors.Surface,
                             contentColor = if (callState.isSpeakerOn) GhostColors.OnPrimary else GhostColors.TextPrimary
@@ -791,9 +814,10 @@ fun ActiveCallOverlay(
                             onAction(CallActionType.REJECT_OR_END)
                         }
                     },
+                    shape = RoundedCornerShape(50),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = GhostColors.Danger,
-                        contentColor = GhostColors.TextPrimary
+                        contentColor = Color.White
                     ),
                     modifier = Modifier.weight(1f)
                 ) {
